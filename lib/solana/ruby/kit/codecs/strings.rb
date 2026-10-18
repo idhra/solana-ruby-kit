@@ -191,11 +191,20 @@ module Solana::Ruby::Kit
         Codec.new(enc, dec)
       end
 
-      # Hex codec — lower-case hex string ↔ binary bytes.
+      # Hex codec — lower-case hex string ↔ binary bytes. Spaces are ignored on
+      # encode; any other non-hex character raises. An odd-length string keeps
+      # its last digit as a final low-nibble byte (+'abc'+ → +0xab 0x0c+), as
+      # upstream's base16 encoder does — +pack('H*')+ alone would pad it into
+      # the high nibble (+0xc0+).
       sig { returns(Codec) }
       def hex_codec
         enc = Encoder.new do |v|
-          [v.to_s.tr(' ', '')].pack('H*')
+          value = v.to_s.tr(' ', '')
+          unless value.match?(/\A\h*\z/)
+            Kernel.raise SolanaError.new(SolanaError::CODECS__INVALID_STRING_FOR_HEX_CODEC, { value: v.to_s })
+          end
+          value = "#{value[0...-1]}0#{value[-1]}" if value.length.odd?
+          [value].pack('H*')
         end
         dec = Decoder.new do |bytes, offset|
           remaining = bytes.b.byteslice(offset..) || ''.b

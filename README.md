@@ -133,6 +133,9 @@ kp = Keys.create_key_pair_from_private_key_bytes(seed_bytes)
 # Sign / verify
 sig = Keys.sign_bytes(kp.signing_key, data)
 ok  = Keys.verify_signature(kp.verify_key, sig, data)
+# verify_signature is strict: a small-order public key or signature R
+# component returns false (as the Solana runtime does), and passing anything
+# other than an RbNaCl::VerifyKey raises KEYS__VERIFICATION_REQUIRES_EXTRACTABLE_PUBLIC_KEY.
 
 # Base58-encode a signature
 Keys.encode_signature(sig)   # => Signature string
@@ -476,6 +479,11 @@ check two invariants, so it is up to you to make sure they hold. First, no item
 may *begin* with the sentinel's bytes, or decoding stops early at that item.
 Second, under `:optional` / `:omitted` the sentinel must be no wider than the
 smallest item, or a short trailing item is silently dropped.
+
+An item codec with a fixed size of zero (e.g. `struct_codec([])`) can never
+reach a sentinel or the end of the bytes, so pairing one with a `SentinelSize`
+or `:remainder` raises `CODECS__UNEXPECTED_ZERO_FIXED_SIZE_ITEM_FOR_ARRAY_LIKE_SIZE_STRATEGY`
+when the codec is built. Explicit counts and prefixes still allow it.
 
 #### Tap combinators
 

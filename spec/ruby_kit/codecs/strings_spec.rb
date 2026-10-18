@@ -39,6 +39,18 @@ RSpec.describe RubyKit::Codecs::Strings do
       val, = codec.decode("\xFF\x00".b)
       expect(val).to eq('ff00')
     end
+
+    it 'keeps the last digit of odd-length strings' do
+      expect(codec.encode('abc').bytes).to eq([0xAB, 0x0C])
+      expect(codec.encode('abcde').bytes).to eq([0xAB, 0xCD, 0x0E])
+      expect(codec.encode('a').bytes).to eq([0x0A])
+    end
+
+    it 'raises for non-hex characters' do
+      expect { codec.encode('zz') }.to raise_error(RubyKit::SolanaError) { |e|
+        expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_STRING_FOR_HEX_CODEC)
+      }
+    end
   end
 
   describe 'bytes_codec' do

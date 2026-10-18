@@ -105,9 +105,9 @@ module Solana::Ruby::Kit
         # `Signature` holds a base58 string (that is what `sign_offchain_message` returns),
         # so it has to be decoded back to the 64 raw bytes RbNaCl expects.
         sig_bytes = Solana::Ruby::Kit::Encoding::Base58.decode(signature.to_s)
-        vk.verify(sig_bytes, payload)
-        true
-      rescue RbNaCl::BadSignatureError, RbNaCl::LengthError
+        # Through Keys.verify_signature for its small-order key/`R` rejection.
+        Keys.verify_signature(vk, Keys.signature_bytes(sig_bytes), payload)
+      rescue RbNaCl::LengthError, SolanaError
         false
       end
     end

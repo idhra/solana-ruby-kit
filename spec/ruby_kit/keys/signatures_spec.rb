@@ -42,6 +42,69 @@ RSpec.describe RubyKit::Keys do
 
       expect(described_class.verify_signature(other_kp.verify_key, sig, message)).to be false
     end
+
+    it 'raises when supplied a signing key instead of a verify key' do
+      sig = described_class.sign_bytes(key_pair.signing_key, message)
+      expect { described_class.verify_signature(key_pair.signing_key, sig, message) }.to raise_error(RubyKit::SolanaError) { |e|
+        expect(e.code).to eq(RubyKit::SolanaError::KEYS__VERIFICATION_REQUIRES_EXTRACTABLE_PUBLIC_KEY)
+      }
+    end
+
+    it 'returns false without consulting RbNaCl when R is of small order' do
+      # `R` = the identity point, `S = 0`
+      sig = RubyKit::Keys::SignatureBytes.new(("\x01" + ("\x00" * 63)).b)
+      expect(key_pair.verify_key).not_to receive(:verify)
+      expect(described_class.verify_signature(key_pair.verify_key, sig, message)).to be false
+    end
+
+    it 'returns false for a forged signature for a public key of small order' do
+      # The identity point; `[S]B = R + [k]A` holds for any message when `R = [S]B`.
+      small_order_key = RbNaCl::VerifyKey.new(("\x01" + ("\x00" * 31)).b)
+      # `R = B` (the base point), `S = 1`
+      forged = ("\x58" + ("\x66" * 31) + "\x01" + ("\x00" * 31)).b
+      expect(small_order_key).not_to receive(:verify)
+      result = described_class.verify_signature(small_order_key, RubyKit::Keys::SignatureBytes.new(forged), message)
+      expect(result).to be false
+    end
+  end
+
+  describe RubyKit::Keys::SmallOrder do
+    [
+      # The canonical encodings of the 8 small-order points.
+      '0100000000000000000000000000000000000000000000000000000000000000',
+      'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+      '0000000000000000000000000000000000000000000000000000000000000000',
+      '0000000000000000000000000000000000000000000000000000000000000080',
+      '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+      '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85',
+      'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+      'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa',
+      # Non-canonical encodings of small-order points.
+      '0100000000000000000000000000000000000000000000000000000000000080', # Identity, x sign bit set
+      'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', # Order 2, x sign bit set
+      'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', # y = p
+      'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff', # y = p, x sign bit set
+      'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f', # y = p + 1
+      'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'  # y = p + 1, x sign bit set
+    ].each do |hex|
+      it "returns true for #{hex}" do
+        expect(described_class.small_order_point_encoding?([hex].pack('H*'))).to be true
+      end
+    end
+
+    [
+      '5866666666666666666666666666666666666666666666666666666666666666', # The base point
+      '1d0e93864dcc815fc3f286180911d00a3fd206de31a1c94287cb43f05fc9f2b5'  # An ordinary public key
+    ].each do |hex|
+      it "returns false for #{hex}" do
+        expect(described_class.small_order_point_encoding?([hex].pack('H*'))).to be false
+      end
+    end
+
+    it 'returns false for inputs that are not 32 bytes long' do
+      expect(described_class.small_order_point_encoding?("\x00".b * 31)).to be false
+      expect(described_class.small_order_point_encoding?("\x00".b * 33)).to be false
+    end
   end
 
   describe '.signature? / .assert_signature! / .signature' do

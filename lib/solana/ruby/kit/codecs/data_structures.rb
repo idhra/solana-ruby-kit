@@ -132,6 +132,7 @@ module Solana::Ruby::Kit
       end
       def array_codec(element_codec, size: nil, require_size_prefix: false, description: nil)
         description ||= 'array'
+        ArrayLikeSize.assert_item_codec_supports_size_strategy(description, size, element_codec.fixed_size)
         case size
         when nil          then ArrayLikeSize.prefixed(element_codec, Numbers.u32_codec, require_size_prefix)
         when Codec        then ArrayLikeSize.prefixed(element_codec, size, require_size_prefix)
@@ -243,6 +244,20 @@ module Solana::Ruby::Kit
     module ArrayLikeSize
       extend T::Sig
       extend self
+
+      # Raises when a zero-byte item codec is paired with a strategy that relies
+      # on items consuming bytes to make progress: a sentinel could never be
+      # reached, nor could the end of the bytes under +:remainder+.
+      sig { params(description: String, size: T.untyped, item_fixed_size: T.nilable(Integer)).void }
+      def assert_item_codec_supports_size_strategy(description, size, item_fixed_size)
+        return unless item_fixed_size&.zero?
+        return unless size == :remainder || size.is_a?(SentinelSize)
+
+        Kernel.raise SolanaError.new(
+          SolanaError::CODECS__UNEXPECTED_ZERO_FIXED_SIZE_ITEM_FOR_ARRAY_LIKE_SIZE_STRATEGY,
+          { codec_description: description, size_strategy: size == :remainder ? 'remainder' : 'sentinel' }
+        )
+      end
 
       # A count prefix written and read with +prefix+.
       sig { params(element_codec: Codec, prefix: Codec, require_size_prefix: T::Boolean).returns(Codec) }

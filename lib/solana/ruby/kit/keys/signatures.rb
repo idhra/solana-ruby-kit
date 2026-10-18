@@ -4,6 +4,7 @@
 require 'rbnacl'
 require_relative '../errors'
 require_relative '../encoding/base58'
+require_relative 'small_order'
 
 module Solana::Ruby::Kit
   module Keys
@@ -144,11 +145,23 @@ module Solana::Ruby::Kit
     # Mirrors `verifySignature(key, signature, data)` in TypeScript.
     # Returns false rather than raising on mismatch, matching the TS return type.
     #
+    # Verification is strict: a public key or a signature `R` component that is
+    # a point of small order is rejected without consulting RbNaCl, matching the
+    # Solana runtime whatever the linked libsodium does itself. Upstream raises
+    # for a non-extractable or non-public CryptoKey; an RbNaCl::VerifyKey always
+    # exposes its bytes, so here only a non-VerifyKey (e.g. a SigningKey) raises.
+    #
     # @param verify_key  [RbNaCl::VerifyKey]
     # @param sig_bytes   [SignatureBytes]
     # @param data        [String] binary string that was signed
     sig { params(verify_key: T.untyped, sig_bytes: SignatureBytes, data: String).returns(T::Boolean) }
     def verify_signature(verify_key, sig_bytes, data)
+      unless verify_key.is_a?(RbNaCl::VerifyKey)
+        Kernel.raise SolanaError.new(SolanaError::KEYS__VERIFICATION_REQUIRES_EXTRACTABLE_PUBLIC_KEY)
+      end
+      return false if SmallOrder.small_order_point_encoding?(verify_key.to_bytes)
+      return false if SmallOrder.small_order_point_encoding?(sig_bytes.value.byteslice(0, 32).to_s)
+
       verify_key.verify(sig_bytes.value, data.b)
       true
     rescue RbNaCl::BadSignatureError

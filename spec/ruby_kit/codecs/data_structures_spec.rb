@@ -421,4 +421,35 @@ RSpec.describe RubyKit::Codecs::DataStructures do
       expect(codec.decode(''.b)).to eq([[], 0])
     end
   end
+
+  describe 'zero-byte item codecs' do
+    let(:zero_byte_item) { struct_codec([]) }
+
+    def expect_zero_size_error(error, strategy, description = 'array')
+      expect(error.code).to eq(RubyKit::SolanaError::CODECS__UNEXPECTED_ZERO_FIXED_SIZE_ITEM_FOR_ARRAY_LIKE_SIZE_STRATEGY)
+      expect(error.context).to eq(codec_description: description, size_strategy: strategy)
+    end
+
+    it 'are rejected under a sentinel size strategy' do
+      size = RubyKit::Codecs::SentinelSize.new(sentinel: "\x00".b)
+      expect { array_codec(zero_byte_item, size: size) }
+        .to raise_error(RubyKit::SolanaError) { |e| expect_zero_size_error(e, 'sentinel') }
+    end
+
+    it 'are rejected under the remainder size strategy, naming the description' do
+      expect { array_codec(zero_byte_item, size: :remainder, description: 'things') }
+        .to raise_error(RubyKit::SolanaError) { |e| expect_zero_size_error(e, 'remainder', 'things') }
+    end
+
+    it 'are rejected by map_codec with the default array description' do
+      expect { map_codec(zero_byte_item, zero_byte_item, size: :remainder) }
+        .to raise_error(RubyKit::SolanaError) { |e| expect_zero_size_error(e, 'remainder') }
+    end
+
+    it 'are allowed when the size is explicit' do
+      expect(array_codec(zero_byte_item, size: 3).encode([{}, {}, {}])).to eq(''.b)
+      expect(array_codec(zero_byte_item, size: 3).decode(''.b)).to eq([[{}, {}, {}], 0])
+      expect(array_codec(zero_byte_item).decode("\x01\x00\x00\x00".b)).to eq([[{}], 4])
+    end
+  end
 end
