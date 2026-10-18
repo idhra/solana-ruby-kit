@@ -80,18 +80,36 @@ module Solana::Ruby::Kit
       # @param cluster_url [RpcTypes::ClusterUrl, String]  endpoint to connect to.
       # @param headers     [Hash<String, String>]           additional HTTP headers.
       # @param timeout     [Integer]                        read timeout in seconds.
+      # @param retry_policy [RetryPolicy]                   transient-failure retries; `RetryPolicy.none` disables.
+      # @param sleeper     [#call]                          called with the wait in seconds between retries.
       sig do
         params(
           cluster_url:  T.untyped,    # RpcTypes::ClusterUrl or String
           headers:      T::Hash[String, String],
           timeout:      Integer,
-          open_timeout: Integer
+          open_timeout: Integer,
+          retry_policy: RetryPolicy,
+          sleeper:      T.any(Proc, Method)
         ).void
       end
-      def initialize(cluster_url, headers: {}, timeout: Transport::DEFAULT_TIMEOUT, open_timeout: Transport::DEFAULT_OPEN_TIMEOUT)
+      def initialize(
+        cluster_url,
+        headers:      {},
+        timeout:      Transport::DEFAULT_TIMEOUT,
+        open_timeout: Transport::DEFAULT_OPEN_TIMEOUT,
+        retry_policy: RetryPolicy.new,
+        sleeper:      Kernel.method(:sleep)
+      )
         url = cluster_url.respond_to?(:url) ? cluster_url.url : cluster_url.to_s
         @transport = T.let(
-          Transport.new(url: url, headers: headers, timeout: timeout, open_timeout: open_timeout),
+          Transport.new(
+            url:          url,
+            headers:      headers,
+            timeout:      timeout,
+            open_timeout: open_timeout,
+            retry_policy: retry_policy,
+            sleeper:      sleeper
+          ),
           Transport
         )
       end

@@ -8,7 +8,8 @@ require 'base64'
 RSpec.describe RubyKit::Rpc::Client do
   ENDPOINT = 'https://api.devnet.solana.com'
 
-  let(:client) { described_class.new(ENDPOINT) }
+  # Retries are on by default; don't actually sleep between them.
+  let(:client) { described_class.new(ENDPOINT, sleeper: ->(_seconds) {}) }
 
   # ---------------------------------------------------------------------------
   # Helper: stub a successful JSON-RPC response

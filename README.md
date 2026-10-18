@@ -299,7 +299,53 @@ rescue Solana::Ruby::Kit::Rpc::RpcError => e
   puts e.message  # JSON-RPC error message
 rescue Solana::Ruby::Kit::Rpc::HttpTransportError => e
   puts e.status_code  # HTTP status code
+  puts e.retry_after  # raw Retry-After header, or nil
 ```
+
+#### Retries
+
+Transient failures are retried automatically, for every RPC method, with
+full-jitter exponential backoff. Defaults: `max_attempts: 5`, `base_delay: 0.25`,
+`max_delay: 8.0` (seconds). The wait before retry *n* is
+`rand * min(base_delay * 2**(n - 1), max_delay)`; a `Retry-After` header
+overrides it (still capped at `max_delay`).
+
+What gets retried depends on whether the request could have reached the node:
+
+| Failure | Retried for |
+|---|---|
+| Connect-phase: `Errno::ENETUNREACH`, `EHOSTUNREACH`, `ECONNREFUSED`, `Net::OpenTimeout`, `SocketError` | every method — the bytes never left the machine |
+| In-flight: `Errno::ECONNRESET`, `EPIPE`, `EOFError`, `Net::ReadTimeout`, `Net::WriteTimeout`, `OpenSSL::SSL::SSLError` | idempotent methods only |
+| HTTP 429 / 502 / 503 / 504 | idempotent methods only |
+| JSON-RPC error in a 200 response (`RpcError`) | never — the node answered |
+
+Every attempt resends the same bytes with the same JSON-RPC `id`; nothing is
+re-signed and no blockhash is refetched. Resending an identical signed
+`sendTransaction` is safe because the cluster dedupes by signature. When
+retries run out, the original error is re-raised.
+
+**`requestAirdrop` is not idempotent**: each accepted request is a new airdrop,
+so it is retried only on connect-phase errors. Add any of your own
+non-idempotent methods to `non_idempotent:`.
+
+```ruby
+# Customize, with logging
+policy = Solana::Ruby::Kit::Rpc::RetryPolicy.new(
+  max_attempts: 8,
+  max_delay:    15.0,
+  on_retry:     ->(method, attempt, error, wait) {
+    logger.warn("#{method} attempt #{attempt} failed (#{error.class}: #{error.message}); retrying in #{wait.round(2)}s")
+  }
+)
+rpc = Solana::Ruby::Kit::Rpc::Client.new(Solana::Ruby::Kit::RpcTypes.devnet, retry_policy: policy)
+
+# Disable
+rpc = Solana::Ruby::Kit::Rpc::Client.new(url, retry_policy: Solana::Ruby::Kit::Rpc::RetryPolicy.none)
+```
+
+`Rpc::Transport.new` takes the same `retry_policy:`, plus `sleeper:` (a
+callable receiving the wait in seconds, `Kernel.method(:sleep)` by default) so
+tests need not actually wait. The WebSocket subscriptions client is not covered.
 
 ### `Solana::Ruby::Kit::RpcTypes` — `@solana/rpc-types`
 

@@ -5,6 +5,7 @@ require 'net/http'
 require 'json'
 require 'uri'
 require_relative '../errors'
+require_relative 'retry_policy'
 
 module Solana::Ruby::Kit
   module Rpc
@@ -33,9 +34,14 @@ module Solana::Ruby::Kit
       sig { returns(Integer) }
       attr_reader :status_code
 
-      sig { params(status_code: Integer, message: String).void }
-      def initialize(status_code, message)
+      # Raw `Retry-After` header value, when the response carried one.
+      sig { returns(T.nilable(String)) }
+      attr_reader :retry_after
+
+      sig { params(status_code: Integer, message: String, retry_after: T.nilable(String)).void }
+      def initialize(status_code, message, retry_after: nil)
         @status_code = T.let(status_code, Integer)
+        @retry_after = T.let(retry_after, T.nilable(String))
         super("HTTP #{status_code}: #{message}")
       end
     end
@@ -45,6 +51,14 @@ module Solana::Ruby::Kit
     #
     # Makes synchronous POST requests — TypeScript's async `fetch` maps to
     # Ruby's blocking `Net::HTTP`.  Use threads or Fibers for concurrency.
+    #
+    # Transient failures are retried according to `retry_policy` (see `RetryPolicy`;
+    # on by default, `RetryPolicy.none` disables it). The payload is built once, so
+    # every attempt sends the same bytes with the same JSON-RPC `id` — the transport
+    # never re-signs a transaction or refetches a blockhash.
+    #
+    # Each attempt opens its own connection (no keep-alive), so a Transport can be
+    # shared across threads and a retry never reuses a dead socket.
     class Transport
       extend T::Sig
 
@@ -61,7 +75,9 @@ module Solana::Ruby::Kit
           timeout:        Integer,
           open_timeout:   Integer,
           to_json:        T.nilable(T.proc.params(arg0: T.untyped).returns(String)),
-          from_json:      T.nilable(T.proc.params(arg0: String, arg1: T.untyped).returns(T.untyped))
+          from_json:      T.nilable(T.proc.params(arg0: String, arg1: T.untyped).returns(T.untyped)),
+          retry_policy:   RetryPolicy,
+          sleeper:        T.any(Proc, Method)
         ).void
       end
       def initialize(
@@ -70,7 +86,9 @@ module Solana::Ruby::Kit
         timeout:      DEFAULT_TIMEOUT,
         open_timeout: DEFAULT_OPEN_TIMEOUT,
         to_json:      nil,
-        from_json:    nil
+        from_json:    nil,
+        retry_policy: RetryPolicy.new,
+        sleeper:      Kernel.method(:sleep)
       )
         @url          = T.let(url, String)
         @headers      = T.let(headers, T::Hash[String, String])
@@ -80,7 +98,12 @@ module Solana::Ruby::Kit
         @from_json    = T.let(from_json, T.nilable(T.proc.params(arg0: String, arg1: T.untyped).returns(T.untyped)))
         @request_id   = T.let(0, Integer)
         @uri          = T.let(URI.parse(url), URI::Generic)
+        @retry_policy = T.let(retry_policy, RetryPolicy)
+        @sleeper      = T.let(sleeper, T.any(Proc, Method))
       end
+
+      sig { returns(RetryPolicy) }
+      attr_reader :retry_policy
 
       # Sends a single JSON-RPC request and returns the parsed `result`.
       # Raises `RpcError` on a JSON-RPC error, `HttpTransportError` on HTTP failure.
@@ -89,7 +112,7 @@ module Solana::Ruby::Kit
         payload = build_payload(method, params)
         body    = @to_json ? @to_json.call(payload) : JSON.generate(payload)
 
-        response = post(body)
+        response = post_with_retry(method, body)
 
         parsed = @from_json ? @from_json.call(T.must(response.body), payload) : JSON.parse(T.must(response.body))
 
@@ -109,6 +132,32 @@ module Solana::Ruby::Kit
         { 'jsonrpc' => '2.0', 'id' => @request_id, 'method' => method, 'params' => params }
       end
 
+      # Posts `body` until it succeeds, the error is not retryable for `method`, or
+      # the policy's attempts run out — then re-raises the last error unchanged.
+      sig { params(method: String, body: String).returns(Net::HTTPResponse) }
+      def post_with_retry(method, body)
+        attempt = 0
+        begin
+          attempt += 1
+          post(body)
+        rescue StandardError => e
+          reset_connection unless e.is_a?(HttpTransportError)
+          raise unless @retry_policy.retry?(method, e, attempt)
+
+          retry_after = e.is_a?(HttpTransportError) ? e.retry_after : nil
+          wait = @retry_policy.delay(attempt, retry_after: retry_after)
+          @retry_policy.on_retry&.call(method, attempt, e, wait)
+          @sleeper.call(wait)
+          retry
+        end
+      end
+
+      # Called after every socket-level error, before any retry. Nothing to do
+      # while each attempt opens a fresh `Net::HTTP`; a keep-alive connection
+      # would be closed here so the retry could not reuse a dead socket.
+      sig { void }
+      def reset_connection; end
+
       sig { params(body: String).returns(Net::HTTPResponse) }
       def post(body)
         http = Net::HTTP.new(@uri.host, @uri.port)
@@ -126,7 +175,7 @@ module Solana::Ruby::Kit
         response = http.request(req)
 
         unless response.is_a?(Net::HTTPSuccess)
-          raise HttpTransportError.new(response.code.to_i, response.message)
+          raise HttpTransportError.new(response.code.to_i, response.message, retry_after: response['Retry-After'])
         end
 
         response
