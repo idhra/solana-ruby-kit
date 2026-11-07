@@ -103,6 +103,57 @@ RSpec.describe RubyKit::TransactionIntrospection do
       expect(decoded.transaction).not_to be_nil
     end
 
+    context 'with a version 1 json response' do
+      def decode_v1(transaction_config = nil, version: 1)
+        message = {
+          'header' => { 'numRequiredSignatures' => 1, 'numReadonlySignedAccounts' => 0, 'numReadonlyUnsignedAccounts' => 0 },
+          'accountKeys'     => [fee_payer.value],
+          'recentBlockhash' => blockhash_constraint.blockhash,
+          'instructions'    => []
+        }
+        message['transactionConfig'] = transaction_config if transaction_config
+        described_class.decode_transaction_from_rpc_response(
+          { 'transaction' => { 'message' => message }, 'meta' => nil, 'version' => version }
+        ).compiled_message
+      end
+
+      def pairs(compiled) = compiled.config_values.map { |v| [v.kind, v.value] }
+
+      it 'synthesizes an empty config when there is no transactionConfig' do
+        compiled = decode_v1
+        expect(compiled.config_mask).to eq(0)
+        expect(compiled.config_values).to eq([])
+      end
+
+      it 'decodes transactionConfig into a config mask and values' do
+        compiled = decode_v1(
+          { 'computeUnitLimit' => 200_000, 'heapSize' => nil,
+            'loadedAccountsDataSizeLimit' => 67_108_864, 'priorityFee' => 5_000 }
+        )
+        expect(compiled.config_mask).to eq(0b1111)
+        expect(pairs(compiled)).to eq([[:u64, 5_000], [:u32, 200_000], [:u32, 67_108_864]])
+      end
+
+      it 'sets the mask bits for zero-valued fields' do
+        compiled = decode_v1(
+          { 'computeUnitLimit' => 0, 'heapSize' => nil, 'loadedAccountsDataSizeLimit' => nil, 'priorityFee' => 0 }
+        )
+        expect(compiled.config_mask).to eq(0b0111)
+        expect(pairs(compiled)).to eq([[:u64, 0], [:u32, 0]])
+      end
+
+      it 'round-trips through decompile_transaction_config' do
+        compiled = decode_v1({ 'computeUnitLimit' => 200_000, 'priorityFee' => 5_000 })
+        config = RubyKit::TransactionMessages.decompile_transaction_config(compiled.config_mask, compiled.config_values)
+        expect(config.compute_unit_limit).to eq(200_000)
+        expect(config.priority_fee_lamports).to eq(5_000)
+      end
+
+      it 'ignores transactionConfig on other versions' do
+        expect(decode_v1({ 'computeUnitLimit' => 1 }, version: 0).config_mask).to eq(0)
+      end
+    end
+
     it 'treats an explicitly null version as legacy on the json path' do
       rpc_tx = {
         'transaction' => {

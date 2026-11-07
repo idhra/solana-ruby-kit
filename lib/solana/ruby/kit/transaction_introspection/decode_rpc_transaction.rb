@@ -155,6 +155,9 @@ module Solana::Ruby::Kit
       version = rpc_tx['version'] || :legacy
       version = :legacy if version == 'legacy'
 
+      # Only a v1 message has a config; `transactionConfig` is absent otherwise.
+      config = get_v1_transaction_config(version == 1 ? message['transactionConfig'] : nil)
+
       compiled_message = CompiledTransactionMessage.new(
         version:         version,
         header:          header,
@@ -162,7 +165,9 @@ module Solana::Ruby::Kit
         instructions:    instructions,
         # For durable-nonce transactions, `recentBlockhash` is the nonce value, not a
         # blockhash — either way it is the message's lifetime token.
-        lifetime_token:  message['recentBlockhash']
+        lifetime_token:  message['recentBlockhash'],
+        config_mask:     TransactionMessages.get_transaction_config_mask(config),
+        config_values:   TransactionMessages.get_transaction_config_values(config)
       )
 
       DecodedRpcTransaction.new(
@@ -172,5 +177,18 @@ module Solana::Ruby::Kit
       )
     end
     private_class_method :decode_from_json
+
+    # The RPC names the priority fee `priorityFee`, and reports an unset field as null.
+    sig { params(transaction_config: T.nilable(T::Hash[String, T.untyped])).returns(TransactionMessages::V1TransactionConfig) }
+    def get_v1_transaction_config(transaction_config)
+      config = transaction_config || {}
+      TransactionMessages::V1TransactionConfig.new(
+        compute_unit_limit:              config['computeUnitLimit'],
+        heap_size:                       config['heapSize'],
+        loaded_accounts_data_size_limit: config['loadedAccountsDataSizeLimit'],
+        priority_fee_lamports:           config['priorityFee']
+      )
+    end
+    private_class_method :get_v1_transaction_config
   end
 end

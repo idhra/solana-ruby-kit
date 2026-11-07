@@ -213,6 +213,12 @@ nonce_constraint = TxMsg::DurableNonceLifetimeConstraint.new(
   nonce_account_address: nonce_addr
 )
 msg = TxMsg.set_durable_nonce_lifetime(nonce_constraint, msg)
+
+# Version 1 transaction config: compile to a mask + values, and back.
+config = TxMsg::V1TransactionConfig.new(compute_unit_limit: 300_000, priority_fee_lamports: 5_000)
+mask   = TxMsg.get_transaction_config_mask(config)    # => 0b111
+values = TxMsg.get_transaction_config_values(config)  # => [u64 5_000, u32 300_000]
+TxMsg.decompile_transaction_config(mask, values).compute_unit_limit  # => 300_000
 ```
 
 ### `Solana::Ruby::Kit::Transactions` — `@solana/transactions`
@@ -249,6 +255,9 @@ Txns.assert_fully_signed_transaction!(tx)
 
 Txns.within_size_limit?(tx)             # => true if wire size <= 1232 bytes
 Txns.assert_within_size_limit!(tx)
+
+Txns::LEGACY_TRANSACTION_SIZE_LIMIT     # => 1232 (legacy and v0)
+Txns::V1_TRANSACTION_SIZE_LIMIT         # => 4096
 
 # Sendable = fully signed AND within size limit
 Txns.sendable_transaction?(signed_tx)   # => true / false
@@ -287,6 +296,7 @@ rpc.get_signatures_for_address(address)
 rpc.get_vote_accounts
 rpc.get_ag_genesis_cert                      # Alpenglow genesis cert, or nil
 rpc.simulate_transaction(encoded_tx)
+rpc.simulate_transaction(encoded_tx, inner_instructions: true, inner_instructions_encoding: 'json')
 rpc.send_transaction(encoded_tx)
 rpc.request_airdrop(address, lamports)        # devnet / testnet only
 ```
@@ -952,7 +962,9 @@ end
 > fetch with `'json'` or `'base64'` instead. Wire-format (`'base64'`/`'base58'`)
 > decoding only handles legacy and v0 transactions — Ruby's transaction compiler
 > doesn't produce v1 transactions yet either, so there is nothing to decompile
-> for that version.
+> for that version. A `'json'` response is not wire-decoded, so it may be v1; its
+> `transactionConfig` lands in `compiled_message.config_mask` / `config_values`,
+> which `TransactionMessages.decompile_transaction_config` reads back.
 
 ## Error handling
 
@@ -967,6 +979,19 @@ end
 ```
 
 Error codes match the TypeScript `@solana/errors` package constants.
+
+`SolanaError.simulation_error?` identifies a failed transaction simulation, including
+the `Rpc::RpcError` that `send_transaction` raises when preflight fails:
+
+```ruby
+begin
+  rpc.send_transaction(signed_tx)
+rescue StandardError => e
+  raise unless Solana::Ruby::Kit::SolanaError.simulation_error?(e)
+
+  puts e.is_a?(Solana::Ruby::Kit::Rpc::RpcError) ? e.data['logs'] : e.context[:logs]
+end
+```
 
 ## Type checking with Sorbet
 

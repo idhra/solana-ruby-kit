@@ -3,6 +3,14 @@
 
 require 'spec_helper'
 
+RSpec.describe 'transaction size limits' do
+  it 'exports the legacy and v1 limits, with TRANSACTION_SIZE_LIMIT as the legacy one' do
+    expect(RubyKit::Transactions::LEGACY_TRANSACTION_SIZE_LIMIT).to eq(1232)
+    expect(RubyKit::Transactions::V1_TRANSACTION_SIZE_LIMIT).to eq(4096)
+    expect(RubyKit::Transactions::TRANSACTION_SIZE_LIMIT).to eq(1232)
+  end
+end
+
 RSpec.describe RubyKit::Transactions do
   let(:signer)  { RubyKit::Signers.generate_key_pair_signer }
   let(:addr_str) { signer.address.value }

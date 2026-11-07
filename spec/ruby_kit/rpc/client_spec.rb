@@ -683,4 +683,35 @@ RSpec.describe RubyKit::Rpc::Client do
       expect(c.transport.url).to eq('https://api.mainnet-beta.solana.com')
     end
   end
+
+  describe '#simulate_transaction' do
+    let(:result) { { 'context' => { 'slot' => 1 }, 'value' => { 'err' => nil } } }
+
+    def simulate_config(**options)
+      stub_rpc('simulateTransaction', result: result)
+      client.simulate_transaction('dHg=', **options)
+      config = nil
+      expect(WebMock).to have_requested(:post, ENDPOINT).with { |r| config = JSON.parse(r.body)['params'][1] }
+      config
+    end
+
+    it 'omits the optional fields by default' do
+      expect(simulate_config.keys).to contain_exactly('encoding', 'sigVerify', 'replaceRecentBlockhash')
+    end
+
+    it 'sends innerInstructions and innerInstructionsEncoding' do
+      config = simulate_config(inner_instructions: true, inner_instructions_encoding: 'json')
+      expect(config).to include('innerInstructions' => true, 'innerInstructionsEncoding' => 'json')
+    end
+
+    it 'sends innerInstructionsEncoding even when innerInstructions is not set' do
+      config = simulate_config(inner_instructions_encoding: 'jsonParsed')
+      expect(config).to include('innerInstructionsEncoding' => 'jsonParsed')
+      expect(config).not_to have_key('innerInstructions')
+    end
+
+    it 'sends minContextSlot' do
+      expect(simulate_config(min_context_slot: 400)).to include('minContextSlot' => 400)
+    end
+  end
 end

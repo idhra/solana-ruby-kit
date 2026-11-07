@@ -63,7 +63,9 @@ module Solana::Ruby::Kit
         _send(payload)
 
         response = q.pop
-        raise Rpc::RpcError.new(response['error']['message'], response['error']['code']) if response['error']
+        if (err = response['error'])
+          raise Rpc::RpcError.new(err['code'].to_i, err['message'].to_s, err['data'])
+        end
 
         response['result']
       end

@@ -61,6 +61,10 @@ module Solana::Ruby::Kit
     TRANSACTION__FAILED_TO_DECOMPILE_INSTRUCTION_ACCOUNT_INDEX_OUT_OF_RANGE = :SOLANA_ERROR__TRANSACTION__FAILED_TO_DECOMPILE_INSTRUCTION_ACCOUNT_INDEX_OUT_OF_RANGE
     # context: { unsupported_version: }
     TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED            = :SOLANA_ERROR__TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED
+    # context: { mask: }
+    TRANSACTION__INVALID_CONFIG_MASK_PRIORITY_FEE_BITS   = :SOLANA_ERROR__TRANSACTION__INVALID_CONFIG_MASK_PRIORITY_FEE_BITS
+    # context: { actual_kind:, config_name:, expected_kind: }
+    TRANSACTION__INVALID_CONFIG_VALUE_KIND               = :SOLANA_ERROR__TRANSACTION__INVALID_CONFIG_VALUE_KIND
     # context: { compute_unit_limit:, max_compute_unit_limit: }
     TRANSACTION__COMPUTE_UNIT_LIMIT_OUT_OF_RANGE         = :SOLANA_ERROR__TRANSACTION__COMPUTE_UNIT_LIMIT_OUT_OF_RANGE
     # context: { heap_size:, max_heap_size:, min_heap_size:, multiple_of: }
@@ -226,6 +230,8 @@ module Solana::Ruby::Kit
         TRANSACTIONS__FAILED_TO_DECOMPILE_INSTRUCTION_PROGRAM_ADDRESS_NOT_FOUND => 'Failed to decompile instruction: program address not found at index %{index}',
         TRANSACTION__FAILED_TO_DECOMPILE_INSTRUCTION_ACCOUNT_INDEX_OUT_OF_RANGE => 'Failed to decompile instruction: account index %{index} is out of range',
         TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED        => 'Transaction version %{unsupported_version} is not supported',
+        TRANSACTION__INVALID_CONFIG_MASK_PRIORITY_FEE_BITS => 'Invalid transaction config mask: %{mask}. Bits 0 and 1 must match (both set or both unset)',
+        TRANSACTION__INVALID_CONFIG_VALUE_KIND           => 'The transaction config value for %{config_name} has the incorrect kind. Expected %{expected_kind}, got %{actual_kind}.',
         TRANSACTION__COMPUTE_UNIT_LIMIT_OUT_OF_RANGE     => 'Transaction compute unit limit must be an integer in the range [0, %{max_compute_unit_limit}]. `%{compute_unit_limit}` given',
         TRANSACTION__INVALID_HEAP_SIZE                   => 'Transaction heap size must be an integer multiple of %{multiple_of} bytes in the range [%{min_heap_size}, %{max_heap_size}]. `%{heap_size}` given',
         TRANSACTIONS__SEND_TRANSACTION_PREFLIGHT_FAILURE => 'Transaction simulation failed: %{message}',
@@ -329,6 +335,33 @@ module Solana::Ruby::Kit
       }.freeze,
       T::Hash[Symbol, String]
     )
+
+    SIMULATION_ERROR_CODES = T.let(
+      [
+        TRANSACTIONS__SEND_TRANSACTION_PREFLIGHT_FAILURE,
+        TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_COMPUTE_LIMIT,
+        TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS
+      ].freeze,
+      T::Array[Symbol]
+    )
+
+    # The JSON-RPC error code of a `sendTransaction` whose preflight simulation failed.
+    JSON_RPC_SEND_TRANSACTION_PREFLIGHT_FAILURE = T.let(-32_002, Integer)
+
+    # Returns true if +error+ was raised because a transaction simulation failed.
+    #
+    # `Rpc::Client#send_transaction` reports a preflight failure as an `Rpc::RpcError`
+    # rather than a SolanaError, so that counts too; its `data` holds the simulation
+    # result (`data['logs']`). A SolanaError holds it in `context` (`context[:logs]`).
+    #
+    # Mirrors `isSimulationError()` from @solana/errors.
+    sig { params(error: T.untyped).returns(T::Boolean) }
+    def self.simulation_error?(error)
+      return SIMULATION_ERROR_CODES.include?(error.code) if error.is_a?(SolanaError)
+      return false unless defined?(Rpc::RpcError) && error.is_a?(Rpc::RpcError)
+
+      error.code == JSON_RPC_SEND_TRANSACTION_PREFLIGHT_FAILURE
+    end
 
     sig { returns(Symbol) }
     attr_reader :code

@@ -72,7 +72,8 @@ module Solana::Ruby::Kit
 
           if transaction_error
             Kernel.raise SolanaError.new(
-              SolanaError::TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS
+              SolanaError::TRANSACTION__FAILED_WHEN_SIMULATING_TO_ESTIMATE_RESOURCE_LIMITS,
+              simulation_result_context(sim_value)
             )
           end
 
@@ -152,5 +153,14 @@ module Solana::Ruby::Kit
       end
       result
     end
+
+    # The simulation result as a SolanaError context: `unitsConsumed` becomes
+    # `:units_consumed`, and so on. Upstream moves `err` onto the error's `cause` via a
+    # transaction error translator Ruby does not have, so here it stays in the context.
+    sig { params(sim_value: T::Hash[String, T.untyped]).returns(T::Hash[Symbol, T.untyped]) }
+    def simulation_result_context(sim_value)
+      sim_value.to_h { |key, value| [key.gsub(/[A-Z]/) { |c| "_#{c.downcase}" }.to_sym, value] }
+    end
+    private_class_method :simulation_result_context
   end
 end

@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require 'spec_helper'
+require 'webmock/rspec'
 
 RSpec.describe RubyKit::ResourceLimitEstimation do
   let(:fee_payer) { RubyKit::Addresses::Address.new('So11111111111111111111111111111111111111112') }
@@ -80,6 +81,32 @@ RSpec.describe RubyKit::ResourceLimitEstimation do
         RubyKit::SolanaError,
         /estimate its resource limits/
       )
+    end
+
+    it 'reports the simulation result as a simulation error when the tx fails' do
+      err = { 'InstructionError' => [0, 'Custom'] }
+      sim_value = { 'err' => err, 'logs' => ['log'], 'unitsConsumed' => 5_000 }
+      allow(rpc).to receive(:simulate_transaction).and_return(double('ctx', value: sim_value))
+
+      estimator = described_class.estimate_resource_limits_factory(rpc: rpc)
+      expect { estimator.call(base_message) }.to raise_error(RubyKit::SolanaError) { |e|
+        expect(RubyKit::SolanaError.simulation_error?(e)).to be true
+        expect(e.context).to eq(err: err, logs: ['log'], units_consumed: 5_000)
+      }
+    end
+
+    it 'forwards min_context_slot through a real client' do
+      url = 'https://rpc.example.com'
+      request = stub_request(:post, url)
+                .with(body: hash_including('method' => 'simulateTransaction'))
+                .to_return(body: JSON.generate(
+                  'jsonrpc' => '2.0', 'id' => 1,
+                  'result'  => { 'context' => { 'slot' => 1 }, 'value' => { 'err' => nil, 'unitsConsumed' => 7 } }
+                ))
+
+      estimator = described_class.estimate_resource_limits_factory(rpc: RubyKit::Rpc::Client.new(url))
+      expect(estimator.call(base_message, min_context_slot: 400)[:compute_unit_limit]).to eq(7)
+      expect(request.with { |r| JSON.parse(r.body)['params'][1]['minContextSlot'] == 400 }).to have_been_requested
     end
 
     it 'raises FAILED_TO_ESTIMATE_COMPUTE_LIMIT on unexpected RPC errors' do

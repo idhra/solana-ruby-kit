@@ -3,6 +3,7 @@
 
 require_relative '../addresses/address'
 require_relative '../errors'
+require_relative '../transaction_messages/v1_transaction_config'
 
 module Solana::Ruby::Kit
   module TransactionIntrospection
@@ -37,6 +38,9 @@ module Solana::Ruby::Kit
       const :static_accounts, T::Array[Addresses::Address]
       const :instructions,    T::Array[CompiledInstruction]
       const :lifetime_token,  String  # base58-encoded blockhash or nonce value
+      # Version 1 only; see TransactionMessages.decompile_transaction_config.
+      const :config_mask,     Integer, default: 0
+      const :config_values,   T::Array[TransactionMessages::CompiledTransactionConfigValue], default: []
     end
 
     extend self

@@ -9,8 +9,17 @@ require_relative '../errors'
 
 module Solana::Ruby::Kit
   module Transactions
-    # Maximum wire-encoded transaction size in bytes (Solana protocol limit).
-    TRANSACTION_SIZE_LIMIT = T.let(1232, Integer)
+    # The maximum size of a legacy (and v0) transaction in bytes.
+    # Mirrors `LEGACY_TRANSACTION_SIZE_LIMIT` from @solana/transactions.
+    LEGACY_TRANSACTION_SIZE_LIMIT = T.let(1232, Integer)
+
+    # The maximum size of a version 1 transaction in bytes. Nothing in Ruby compiles
+    # v1 transactions yet, so no size check here applies it.
+    # Mirrors `V1_TRANSACTION_SIZE_LIMIT` from @solana/transactions.
+    V1_TRANSACTION_SIZE_LIMIT = T.let(4096, Integer)
+
+    # The limit Ruby enforces: every transaction it can compile is legacy-sized.
+    TRANSACTION_SIZE_LIMIT = T.let(LEGACY_TRANSACTION_SIZE_LIMIT, Integer)
 
     extend self
 
