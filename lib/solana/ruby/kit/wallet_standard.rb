@@ -146,9 +146,34 @@ module Solana::Ruby::Kit
       # 6. Build the signatures map.
       #    The first +num_required_sigs+ accounts in the account table are the
       #    signers; their raw_sigs slots are positionally aligned.
+      #    The header cannot require more signatures than there are static
+      #    addresses: without this check the slice silently returns fewer
+      #    signers than +num_required_sigs+.
+      if num_required_sigs > num_accounts
+        Kernel.raise SolanaError.new(
+          SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
+          reason: "header requires #{num_required_sigs} signatures but the message has only #{num_accounts} addresses"
+        )
+      end
       signer_addrs = T.must(account_addrs[0, num_required_sigs])
-      signatures   = T.let({}, T::Hash[String, T.nilable(String)])
-      signer_addrs.each_with_index { |addr, i| signatures[addr] = raw_sigs[i] }
+      # Every signer has a slot (all-zero when unsigned), so the counts must agree.
+      if signer_addrs.length != sig_count
+        Kernel.raise SolanaError.new(
+          SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
+          reason: "message requires #{signer_addrs.length} signatures but #{sig_count} were provided"
+        )
+      end
+      signatures = T.let({}, T::Hash[String, T.nilable(String)])
+      signer_addrs.each_with_index do |addr, i|
+        # A duplicate signer would overwrite its earlier occurrence's signature.
+        if signatures.key?(addr)
+          Kernel.raise SolanaError.new(
+            SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
+            reason: "duplicate signer address #{addr}"
+          )
+        end
+        signatures[addr] = raw_sigs[i]
+      end
 
       Transactions::Transaction.new(message_bytes: message_bytes, signatures: signatures)
     end
@@ -245,6 +270,7 @@ module Solana::Ruby::Kit
         value  |= (byte & 0x7f) << (i * 7)
         next unless (byte & 0x80).zero?
 
+        Codecs::Numbers.assert_short_u16_is_minimal(i, byte, value)
         Codecs::Numbers.assert_short_u16_in_range(value)
         return [value, offset]
       end

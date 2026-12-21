@@ -22,12 +22,15 @@ module Solana::Ruby::Kit
           params(
             address:    String,
             lamports:   Integer,
-            commitment: T.nilable(Symbol)
+            commitment: T.nilable(Symbol),
+            recent_blockhash: T.nilable(String)
           ).returns(Keys::Signature)
         end
-        def request_airdrop(address, lamports, commitment: nil)
+        def request_airdrop(address, lamports, commitment: nil, recent_blockhash: nil)
           config = {}
           config['commitment'] = commitment.to_s if commitment
+          # Server default: the latest blockhash at `confirmed` commitment.
+          config['recentBlockhash'] = recent_blockhash if recent_blockhash
 
           params = config.empty? ? [address, lamports] : [address, lamports, config]
           sig_str = transport.request('requestAirdrop', params)

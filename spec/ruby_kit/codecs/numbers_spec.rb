@@ -135,6 +135,24 @@ RSpec.describe RubyKit::Codecs::Numbers do
       end
     end
 
+    # kit 11966063: a zero terminating byte after the first adds no value bits,
+    # so the value had a shorter encoding. Agave's short_vec rejects these.
+    it 'rejects non-minimal (alias) encodings' do
+      { [0x80, 0x00] => 1, [0x81, 0x00] => 1, [0xff, 0x00] => 1,
+        [0x80, 0x80, 0x00] => 1, [0x80, 0x81, 0x00] => 2, [0xff, 0xff, 0x00] => 2 }.each do |bytes, expected|
+        expect { codec.decode(bytes.pack('C*')) }.to raise_error(RubyKit::SolanaError) { |e|
+          expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_BYTE_LENGTH)
+          expect(e.context).to eq(codec_description: 'shortU16', expected: expected, actual: bytes.length)
+        }
+      end
+    end
+
+    it 'still accepts a single zero byte and minimal multi-byte encodings' do
+      expect(codec.decode([0x00].pack('C*'))).to eq([0, 1])
+      expect(codec.decode([0x80, 0x01].pack('C*'))).to eq([128, 2])
+      expect(codec.decode([0x80, 0x80, 0x01].pack('C*'))).to eq([16_384, 3])
+    end
+
     it 'rejects terminated three-byte encodings above the u16 domain' do
       # No continuation bit on the third byte, but 0x04 << 14 is 65536.
       expect { codec.decode([0x80, 0x80, 0x04].pack('C*')) }.to raise_error(RubyKit::SolanaError) { |e|

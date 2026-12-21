@@ -66,4 +66,56 @@ RSpec.describe RubyKit::TransactionConfirmation do
       end.to raise_error(RubyKit::SolanaError)
     end
   end
+
+  # kit c9090a8e: a transaction that lands in the last block its blockhash is
+  # valid for can be seen as expired before its status shows. The block height
+  # check must look the signature up before reporting expiry, or a documented
+  # retry would send the transaction twice.
+  describe '.wait_for_blockheight_lifetime' do
+    def status(confirmation, err: nil)
+      RubyKit::Rpc::Api::SignatureStatus.new(slot: 50, confirmations: 0, err: err, confirmation_status: confirmation)
+    end
+
+    def statuses(*values)
+      values.map { |v| RubyKit::RpcTypes::RpcContextualValue.new(slot: 100, value: [v]) }
+    end
+
+    def wait
+      described_class.wait_for_blockheight_lifetime(rpc, sig, last_valid_block_height: 10, poll_interval: 0.0)
+    end
+
+    it 'returns the status when the transaction landed in the last valid block' do
+      allow(rpc).to receive(:get_block_height).and_return(11)
+      allow(rpc).to receive(:get_signature_statuses).and_return(*statuses(status(:confirmed)))
+      expect(wait.confirmation_status).to eq(:confirmed)
+    end
+
+    it 'raises the transaction error when the landed transaction failed' do
+      allow(rpc).to receive(:get_block_height).and_return(11)
+      allow(rpc).to receive(:get_signature_statuses)
+        .and_return(*statuses(status(:confirmed, err: { 'InstructionError' => [0, 'Custom'] })))
+      expect { wait }.to raise_error(RubyKit::SolanaError)
+    end
+
+    it 'keeps polling a landed transaction below the requested commitment' do
+      allow(rpc).to receive(:get_block_height).and_return(11)
+      allow(rpc).to receive(:get_signature_statuses)
+        .and_return(*statuses(status(:processed), status(:processed), status(:confirmed)))
+      expect(wait.confirmation_status).to eq(:confirmed)
+      # Once it is known to have landed, the expired block height is not re-checked.
+      expect(rpc).to have_received(:get_block_height).once
+    end
+
+    it 'reports expiry when the transaction never landed' do
+      allow(rpc).to receive(:get_block_height).and_return(11)
+      allow(rpc).to receive(:get_signature_statuses).and_return(*statuses(nil))
+      expect { wait }.to raise_error(Timeout::Error, /lifetime expired/)
+    end
+
+    it 'reports expiry when the status lookup fails' do
+      allow(rpc).to receive(:get_block_height).and_return(11)
+      allow(rpc).to receive(:get_signature_statuses).and_raise(RubyKit::Rpc::RpcError.new(-32_000, 'boom'))
+      expect { wait }.to raise_error(Timeout::Error, /lifetime expired/)
+    end
+  end
 end

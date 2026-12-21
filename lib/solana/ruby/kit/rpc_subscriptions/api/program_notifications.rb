@@ -18,13 +18,16 @@ module Solana::Ruby::Kit
             program_id:  String,
             commitment:  T.nilable(Symbol),
             encoding:    String,
-            filters:     T::Array[T::Hash[String, T.untyped]]
+            filters:     T::Array[T.any(String, T::Hash[String, T.untyped])],
+            data_slice:  T.nilable(T::Hash[String, Integer])
           ).returns(Subscription)
         end
-        def program_subscribe(program_id, commitment: nil, encoding: 'base64', filters: [])
+        def program_subscribe(program_id, commitment: nil, encoding: 'base64', filters: [], data_slice: nil)
           config = { 'encoding' => encoding }
           config['commitment'] = commitment.to_s if commitment
           config['filters']    = filters unless filters.empty?
+          # Available for every encoding except `jsonParsed`.
+          config['dataSlice']  = data_slice if data_slice
 
           sub_id = transport.request('programSubscribe', [program_id, config])
           _build_subscription(sub_id, 'programUnsubscribe')

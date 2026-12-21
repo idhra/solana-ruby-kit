@@ -84,10 +84,34 @@ module Solana::Ruby::Kit
       commitment_order = %i[processed confirmed finalized]
       min_order        = commitment_order.index(commitment) || 1
 
+      # Set once the block height has passed but the transaction is known to
+      # have landed: from then on only its commitment can settle the wait.
+      landed_after_expiry = T.let(false, T::Boolean)
+
       Kernel.loop do
         # Check if blockheight has been exceeded
-        current_height = rpc.get_block_height
-        Kernel.raise Timeout::Error, 'Transaction lifetime expired (blockheight)' if current_height > last_valid_block_height
+        unless landed_after_expiry
+          current_height = rpc.get_block_height
+          if current_height > last_valid_block_height
+            # A transaction that landed in the last block its blockhash is valid
+            # for can be observed here before its signature status is. Look it
+            # up before reporting expiry, or a retry would send it twice.
+            # Mirrors kit's sendAndConfirmTransactionFactory (c9090a8e).
+            expired = Timeout::Error.new('Transaction lifetime expired (blockheight)')
+            landed  = begin
+              rpc.get_signature_statuses([sig_str], search_transaction_history: false).value.first
+            rescue StandardError
+              # RPC failed: report the original expiry.
+              Kernel.raise expired
+            end
+            Kernel.raise expired if landed.nil?
+
+            # It landed. If it is below the requested commitment that does not
+            # mean a dead fork (a node can label a finalized block as merely
+            # confirmed until its root catches up), so keep polling its status.
+            landed_after_expiry = true
+          end
+        end
 
         res    = rpc.get_signature_statuses([sig_str], search_transaction_history: false)
         status = res.value.first

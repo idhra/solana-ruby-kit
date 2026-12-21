@@ -67,6 +67,37 @@ RSpec.describe RubyKit::OffchainMessages do
       expect { decode_offchain_message("\x00\x00hello".b) }
         .to raise_error(RubyKit::SolanaError)
     end
+
+    # kit 2e7e9954: content decodes exactly as it was signed, and malformed
+    # UTF-8 is rejected on both sides rather than passed through.
+    it 'keeps null characters and a leading byte order mark' do
+      text    = "\u{FEFF}Sign in\u0000 as admin"
+      message = RubyKit::OffchainMessages::Message.new(version: 0, domain: 'localhost', message: text)
+      decoded = decode_offchain_message(encode_offchain_message(message))
+      expect(decoded.message).to eq(text)
+      expect(decoded.message).not_to eq('Sign in as admin')
+      expect(decoded.message.encoding).to eq(Encoding::UTF_8)
+    end
+
+    it 'rejects malformed UTF-8 content when decoding' do
+      bad   = "ok \xC3(".b
+      bytes = encode_offchain_message(v0_message).b
+      # Swap the 14-byte "Hello, Solana!" for the 5 malformed bytes, length included.
+      bytes = bytes[0, bytes.bytesize - 16] + [bad.bytesize].pack('v') + bad
+      expect { decode_offchain_message(bytes) }.to raise_error(RubyKit::SolanaError) { |e|
+        expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_UTF8_BYTES)
+        expect(e.context[:offset]).to eq(3)
+      }
+    end
+
+    it 'rejects malformed UTF-8 content when encoding' do
+      message = RubyKit::OffchainMessages::Message.new(
+        version: 0, domain: 'localhost', message: "ok \xC3(".dup.force_encoding('UTF-8')
+      )
+      expect { encode_offchain_message(message) }.to raise_error(RubyKit::SolanaError) { |e|
+        expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_UTF8_STRING)
+      }
+    end
   end
 
   describe '#sign_offchain_message / #verify_offchain_message_signature' do

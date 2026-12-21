@@ -111,6 +111,53 @@ RSpec.describe RubyKit::InstructionPlans do
     end
   end
 
+  # kit b1d1e47a: inside a sequential plan a message packer may only top up its
+  # latest transaction. Before, the parent's candidate stayed on offer, so a
+  # small later instruction (I3) could jump ahead of a larger earlier one (I2).
+  # Sizes are picked so A + I1 + I3 fits in one 1232-byte transaction while
+  # I2 + I3 does not.
+  describe 'message packer instruction order' do
+    def sized(tag, bytes)
+      RubyKit::Instructions::Instruction.new(program_address: system_program, accounts: [], data: tag * bytes)
+    end
+
+    let(:planner) { described_class.create_transaction_planner(create_transaction_message: create_transaction_message) }
+    let(:ix_a)  { sized('A', 200) }
+    let(:ix_1)  { sized('1', 500) }
+    let(:ix_2)  { sized('2', 950) }
+    let(:ix_3)  { sized('3', 250) }
+    let(:packer) { described_class.get_message_packer_instruction_plan_from_instructions([ix_1, ix_2, ix_3]) }
+
+    def tags_per_message(plan)
+      plan.plans.map { |p| p.message.instructions.map { |ix| ix.data[0] } }
+    end
+
+    it 'keeps instructions in order when packing them from scratch' do
+      plan = planner.call(packer)
+      expect(plan.kind).to eq(:sequential)
+      expect(tags_per_message(plan)).to eq([['1'], ['2'], ['3']])
+    end
+
+    it 'does not move packer instructions into an earlier sequential candidate' do
+      plan = planner.call(
+        described_class.sequential_instruction_plan([described_class.single_instruction_plan(ix_a), packer])
+      )
+      expect(plan.kind).to eq(:sequential)
+      expect(tags_per_message(plan)).to eq([%w[A 1], ['2'], ['3']])
+    end
+
+    it 'still fills an earlier candidate when the packer sits in a parallel plan' do
+      plan = planner.call(
+        described_class.sequential_instruction_plan(
+          [described_class.single_instruction_plan(ix_a), described_class.parallel_instruction_plan([packer])]
+        )
+      )
+      expect(plan.kind).to eq(:sequential)
+      flat = plan.plans.flat_map { |p| p.kind == :single ? [p] : p.plans }
+      expect(flat.map { |p| p.message.instructions.map { |ix| ix.data[0] } }).to eq([%w[A 1 3], ['2']])
+    end
+  end
+
   # kit 5be269c6: a custom message packer can refuse a message for a reason of
   # its own by raising MESSAGE_REJECTED_BY_PACKER, and the planner treats that
   # like any other capacity error.

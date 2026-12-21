@@ -131,6 +131,55 @@ RSpec.describe RubyKit::WalletStandard do
           }
       end
 
+      # kit a175a266: a malformed signer list must not decode to a plausible
+      # signatures map. Legacy wire: sig count, 64-byte slots, then the message
+      # header, account table, blockhash and an empty instruction list.
+      def legacy_wire(num_sigs:, num_required:, accounts:)
+        msg = [num_required, 0, 0, accounts.length].pack('C*') +
+              accounts.map { |a| RubyKit::Addresses.decode_address(RubyKit::Addresses::Address.new(a)) }.join +
+              RubyKit::Addresses.decode_address(RubyKit::Addresses::Address.new(blockhash_str)) + "\x00".b
+        [num_sigs].pack('C') + ("\x00".b * 64 * num_sigs) + msg
+      end
+
+      def expect_invalid_wire(bytes, reason)
+        expect { described_class.decode_wire_transaction(bytes) }.to raise_error(RubyKit::SolanaError) { |e|
+          expect(e.code).to eq(:SOLANA_ERROR__WALLET_STANDARD__INVALID_WIRE_FORMAT)
+          expect(e.message).to match(reason)
+        }
+      end
+
+      it 'decodes a well-formed hand-built wire transaction' do
+        tx = described_class.decode_wire_transaction(
+          legacy_wire(num_sigs: 2, num_required: 2, accounts: [signer.address.value, other_signer.address.value])
+        )
+        expect(tx.signatures.keys).to eq([signer.address.value, other_signer.address.value])
+      end
+
+      it 'rejects a header requiring more signatures than there are addresses' do
+        expect_invalid_wire(legacy_wire(num_sigs: 2, num_required: 2, accounts: [signer.address.value]),
+                            /requires 2 signatures but the message has only 1 addresses/)
+      end
+
+      it 'rejects a signature count that differs from the required signers' do
+        expect_invalid_wire(legacy_wire(num_sigs: 1, num_required: 2,
+                                        accounts: [signer.address.value, other_signer.address.value]),
+                            /requires 2 signatures but 1 were provided/)
+      end
+
+      it 'rejects a duplicate signer instead of overwriting its signature' do
+        expect_invalid_wire(legacy_wire(num_sigs: 2, num_required: 2,
+                                        accounts: [signer.address.value, signer.address.value]),
+                            /duplicate signer address/)
+      end
+
+      # kit 11966063: shortU16 alias encodings are rejected here too.
+      it 'rejects a non-minimal shortU16 signature count' do
+        expect { described_class.decode_wire_transaction([0x81, 0x00].pack('C*')) }
+          .to raise_error(RubyKit::SolanaError) { |e|
+            expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_BYTE_LENGTH)
+          }
+      end
+
       it 'raises WALLET_STANDARD__INVALID_WIRE_FORMAT when the message section is absent' do
         # compact-u16(0) with no message bytes after it
         expect { described_class.decode_wire_transaction("\x00".b) }

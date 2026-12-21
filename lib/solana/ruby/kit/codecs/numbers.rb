@@ -217,6 +217,7 @@ module Solana::Ruby::Kit
             n |= (byte & 0x7F) << ((byte_count - 1) * 7)
             next unless (byte & 0x80).zero?
 
+            Numbers.assert_short_u16_is_minimal(byte_count - 1, byte, n)
             Numbers.assert_short_u16_in_range(n)
             break [n, byte_count]
           end
@@ -239,6 +240,20 @@ module Solana::Ruby::Kit
         Kernel.raise SolanaError.new(
           SolanaError::CODECS__NUMBER_OUT_OF_RANGE,
           { codec_description: 'shortU16', min: 0, max: 0xFFFF, value: value }
+        )
+      end
+
+      # A zero-valued terminating byte after the first adds no value bits, so
+      # the value could have been encoded in fewer bytes. Agave's `short_vec`
+      # rejects such non-minimal ("alias") encodings, and so does upstream.
+      # +byte_index+ is 0-based; +value+ is what the chain decoded to.
+      sig { params(byte_index: Integer, byte: Integer, value: Integer).void }
+      def assert_short_u16_is_minimal(byte_index, byte, value)
+        return unless byte_index.positive? && byte.zero?
+
+        Kernel.raise SolanaError.new(
+          SolanaError::CODECS__INVALID_BYTE_LENGTH,
+          { codec_description: 'shortU16', expected: value <= 0x7F ? 1 : 2, actual: byte_index + 1 }
         )
       end
 

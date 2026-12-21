@@ -24,6 +24,10 @@ module Solana::Ruby::Kit
         Kernel.raise ArgumentError, 'Domain exceeds 255 bytes' if domain_b.bytesize > 255
 
         message_b = msg.message.encode('UTF-8').b
+        # A UTF-8-tagged String with invalid bytes passes `encode` untouched;
+        # refuse to sign bytes that do not decode back to the same text.
+        # Mirrors upstream's `getUtf8Encoder({ fatal: true })` (2e7e9954).
+        Codecs::Strings.assert_is_well_formed_utf8_string(message_b)
         Kernel.raise ArgumentError, 'Message too large' if message_b.bytesize > 0xFFFF
 
         buf = MAGIC.dup
@@ -74,7 +78,13 @@ module Solana::Ruby::Kit
 
         msg_len = b.byteslice(offset, 2)&.unpack1('v') || 0
         offset += 2
-        message = b.byteslice(offset, msg_len)&.force_encoding('UTF-8') || ''
+        message_raw = b.byteslice(offset, msg_len) || ''.b
+        # Content is kept exactly as signed (no null or BOM stripping, no
+        # U+FFFD substitution), and malformed UTF-8 is rejected rather than
+        # returned as an invalid String. Mirrors upstream's
+        # `getUtf8Decoder({ fatal: true, ignoreBOM: true, removeNullCharacters: false })`.
+        Codecs::Strings.assert_is_well_formed_utf8_bytes(message_raw)
+        message = message_raw.dup.force_encoding('UTF-8')
 
         Message.new(
           version:            version,

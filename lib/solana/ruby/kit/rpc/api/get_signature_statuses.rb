@@ -31,11 +31,16 @@ module Solana::Ruby::Kit
         sig do
           params(
             signatures:            T::Array[String],
-            search_transaction_history: T::Boolean
+            search_transaction_history: T::Boolean,
+            commitment:            T.nilable(Symbol),
+            min_context_slot:      T.nilable(Integer)
           ).returns(RpcTypes::RpcContextualValue)
         end
-        def get_signature_statuses(signatures, search_transaction_history: false)
+        def get_signature_statuses(signatures, search_transaction_history: false, commitment: nil, min_context_slot: nil)
           config = { 'searchTransactionHistory' => search_transaction_history }
+          # Unlike most methods, the server default commitment here is `processed`.
+          config['commitment']     = commitment.to_s if commitment
+          config['minContextSlot'] = min_context_slot if min_context_slot
           result = transport.request('getSignatureStatuses', [signatures, config])
 
           statuses = result['value'].map do |raw|

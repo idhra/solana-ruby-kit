@@ -85,6 +85,32 @@ RSpec.describe RubyKit::TransactionIntrospection do
       expect(decoded.compiled_message.instructions.first.data).to eq("\x01\x02\x03".b)
     end
 
+    # kit 35912240: with `instruction_data_encoding: 'base64'` the RPC sends raw
+    # instruction data as a `[data, 'base64']` tuple instead of a base58 String.
+    it 'decodes base64 instruction data tuples on the json path' do
+      rpc_tx = {
+        'transaction' => {
+          'message' => {
+            'header' => {
+              'numRequiredSignatures' => 1,
+              'numReadonlySignedAccounts' => 0,
+              'numReadonlyUnsignedAccounts' => 1
+            },
+            'accountKeys'     => [fee_payer.value, writable_account.value, program_address.value],
+            'recentBlockhash' => blockhash_constraint.blockhash,
+            'instructions'    => [
+              { 'programIdIndex' => 2, 'accounts' => [1], 'data' => [Base64.strict_encode64("\x01\x02\x03".b), 'base64'] },
+              { 'programIdIndex' => 2, 'accounts' => [], 'data' => ['', 'base64'] }
+            ]
+          }
+        },
+        'meta' => nil
+      }
+
+      instructions = described_class.decode_transaction_from_rpc_response(rpc_tx).compiled_message.instructions
+      expect(instructions.map(&:data)).to eq(["\x01\x02\x03".b, ''.b])
+    end
+
     # A getTransactionsForAddress / getBlock element carries the same
     # transaction/meta/version envelope as a getTransaction response, plus
     # slot/blockTime/transactionIndex. The decoder reads only the envelope.
@@ -241,6 +267,15 @@ RSpec.describe RubyKit::TransactionIntrospection do
         }
     end
 
+    # kit 11966063: a zero terminating byte after the first is an alias encoding.
+    it 'rejects a non-minimal shortU16 account count' do
+      expect { described_class.decode_compiled_transaction_message([1, 0, 0, 0x81, 0x00].pack('C*')) }
+        .to raise_error(RubyKit::SolanaError) { |e|
+          expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_BYTE_LENGTH)
+          expect(e.context).to eq(codec_description: 'shortU16', expected: 1, actual: 2)
+        }
+    end
+
     it 'still reports a truncated shortU16 chain as a malformed message' do
       expect { described_class.decode_compiled_transaction_message([1, 0, 0, 0x80].pack('C*')) }
         .to raise_error(RubyKit::SolanaError) { |e|
@@ -282,6 +317,19 @@ RSpec.describe RubyKit::TransactionIntrospection do
       expect(traced.length).to eq(2)
       expect(traced[0].trace).to eq({ kind: :outer, index: 0 })
       expect(traced[1].trace).to eq({ kind: :inner, outer_index: 0, inner_index: 0, stack_height: 2 })
+      expect(traced[1].instruction.data).to eq('inner'.b)
+    end
+
+    it 'decodes base64 inner instruction data tuples' do
+      compiled = described_class.decode_compiled_transaction_message(transaction.message_bytes)
+      meta = {
+        'innerInstructions' => [
+          { 'index' => 0,
+            'instructions' => [{ 'programIdIndex' => 2, 'accounts' => [1], 'data' => [Base64.strict_encode64('inner'.b), 'base64'] }] }
+        ]
+      }
+
+      traced = described_class.walk_instructions(compiled_message: compiled, meta: meta)
       expect(traced[1].instruction.data).to eq('inner'.b)
     end
 

@@ -9,6 +9,7 @@ require_relative '../transactions/transaction'
 require_relative '../wallet_standard'
 require_relative 'compiled_transaction_message'
 require_relative 'loaded_addresses'
+require_relative 'rpc_instruction_data'
 
 module Solana::Ruby::Kit
   module TransactionIntrospection
@@ -139,11 +140,10 @@ module Solana::Ruby::Kit
       )
 
       instructions = message['instructions'].map do |ix|
-        data_b58 = ix['data']
         CompiledInstruction.new(
           program_address_index: ix['programIdIndex'],
           account_indices:       ix['accounts'] || [],
-          data:                  data_b58.nil? || data_b58.empty? ? ''.b : Encoding::Base58.decode(data_b58)
+          data:                  decode_rpc_instruction_data(ix['data']) || ''.b
         )
       end
 

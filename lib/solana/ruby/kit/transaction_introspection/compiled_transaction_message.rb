@@ -163,6 +163,7 @@ module Solana::Ruby::Kit
         value |= (byte & 0x7f) << (i * 7)
         next unless (byte & 0x80).zero?
 
+        Codecs::Numbers.assert_short_u16_is_minimal(i, byte, value)
         Codecs::Numbers.assert_short_u16_in_range(value)
         return [value, offset]
       end

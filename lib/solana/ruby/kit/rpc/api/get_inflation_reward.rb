@@ -17,6 +17,11 @@ module Solana::Ruby::Kit
           :effective_slot, # Integer — slot in which rewards were delivered
           :epoch,          # Integer — epoch for which reward occurred
           :post_balance,   # Integer (Lamports) — post-reward account balance
+          :commission_bps, # Integer, nilable — vote account commission in basis points when
+                           #   the reward was credited (SIMD-0291); nil when the RPC omits it
+          :block_reward_amount, # Integer (Lamports), nilable — block revenue (SIMD-0123) part
+                                #   of +amount+; inflation alone is amount - block_reward_amount.
+                                #   nil when not enabled in the epoch or on nodes before Agave 4.5
           keyword_init: true
         ),
         T.untyped
@@ -56,7 +61,9 @@ module Solana::Ruby::Kit
               commission:     entry['commission'] ? Kernel.Integer(entry['commission']) : nil,
               effective_slot: Kernel.Integer(entry['effectiveSlot']),
               epoch:          Kernel.Integer(entry['epoch']),
-              post_balance:   Kernel.Integer(entry['postBalance'])
+              post_balance:   Kernel.Integer(entry['postBalance']),
+              commission_bps: entry['commissionBps'].nil? ? nil : Kernel.Integer(entry['commissionBps']),
+              block_reward_amount: entry['blockRewardAmount'].nil? ? nil : Kernel.Integer(entry['blockRewardAmount'])
             )
           end
         end

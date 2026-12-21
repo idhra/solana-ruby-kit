@@ -714,4 +714,73 @@ RSpec.describe RubyKit::Rpc::Client do
       expect(simulate_config(min_context_slot: 400)).to include('minContextSlot' => 400)
     end
   end
+
+  # ---------------------------------------------------------------------------
+  # Request options, filters and response fields from the kit 8.7.0 sync
+  # (7394ae15, f905808a, 2bab931b, 35912240, 4625b5a1)
+  # ---------------------------------------------------------------------------
+  describe 'RPC spec options' do
+    let(:address) { 'Vote111111111111111111111111111111111111111' }
+
+    def last_params
+      JSON.parse(WebMock::RequestRegistry.instance.requested_signatures.hash.keys.last.body)['params']
+    end
+
+    it 'sends dataSlice and sortResults on getProgramAccounts' do
+      stub_rpc('getProgramAccounts', result: [])
+      client.get_program_accounts(address, data_slice: { 'offset' => 0, 'length' => 8 }, sort_results: false)
+      expect(last_params[1]).to include('dataSlice' => { 'offset' => 0, 'length' => 8 }, 'sortResults' => false)
+    end
+
+    it 'omits sortResults unless given' do
+      stub_rpc('getProgramAccounts', result: [])
+      client.get_program_accounts(address)
+      expect(last_params[1]).not_to have_key('sortResults')
+    end
+
+    it 'passes the tokenAccountState filter and raw-byte memcmp filters through' do
+      stub_rpc('getProgramAccounts', result: [])
+      filters = ['tokenAccountState', { 'memcmp' => { 'offset' => 0, 'bytes' => [1, 2, 255] } }, { 'dataSize' => 165 }]
+      client.get_program_accounts(address, filters: filters)
+      expect(last_params[1]['filters']).to eq(filters)
+    end
+
+    it 'sends commitment and minContextSlot on getSignatureStatuses' do
+      stub_rpc('getSignatureStatuses', result: { 'context' => { 'slot' => 1 }, 'value' => [nil] })
+      client.get_signature_statuses(['5xY'], commitment: :finalized, min_context_slot: 7)
+      expect(last_params[1]).to eq('searchTransactionHistory' => false, 'commitment' => 'finalized', 'minContextSlot' => 7)
+    end
+
+    it 'sends recentBlockhash on requestAirdrop' do
+      stub_rpc('requestAirdrop', result: '5xY')
+      client.request_airdrop(address, 1, recent_blockhash: '4PZNQ5MjgFMRSAEKFbMrgCkKAJAV2VEDiJFy1JoqyN3f')
+      expect(last_params[2]).to eq('recentBlockhash' => '4PZNQ5MjgFMRSAEKFbMrgCkKAJAV2VEDiJFy1JoqyN3f')
+    end
+
+    it 'sends instructionDataEncoding on getTransaction' do
+      stub_rpc('getTransaction', result: nil)
+      client.get_transaction('5xY', instruction_data_encoding: 'base64')
+      expect(last_params[1]).to include('encoding' => 'json', 'instructionDataEncoding' => 'base64')
+    end
+
+    it 'parses commissionBps and blockRewardAmount on getInflationReward' do
+      stub_rpc('getInflationReward', result: [{
+        'amount' => 2_500, 'commission' => nil, 'commissionBps' => 550, 'blockRewardAmount' => 500,
+        'effectiveSlot' => 1, 'epoch' => 2, 'postBalance' => 3
+      }])
+      r = client.get_inflation_reward([address]).first
+      expect(r.commission_bps).to eq(550)
+      expect(r.block_reward_amount).to eq(500)
+    end
+
+    it 'leaves commissionBps and blockRewardAmount nil when absent or null' do
+      stub_rpc('getInflationReward', result: [{
+        'amount' => 2_500, 'commission' => 10, 'blockRewardAmount' => nil,
+        'effectiveSlot' => 1, 'epoch' => 2, 'postBalance' => 3
+      }])
+      r = client.get_inflation_reward([address]).first
+      expect(r.commission_bps).to be_nil
+      expect(r.block_reward_amount).to be_nil
+    end
+  end
 end

@@ -5,6 +5,7 @@ require_relative '../encoding/base58'
 require_relative '../errors'
 require_relative '../instructions/instruction'
 require_relative 'types'
+require_relative 'rpc_instruction_data'
 
 module Solana::Ruby::Kit
   module TransactionIntrospection
@@ -65,8 +66,7 @@ module Solana::Ruby::Kit
             account_meta
           end
 
-          data_b58 = ix['data']
-          data     = data_b58.nil? || data_b58.empty? ? nil : Encoding::Base58.decode(data_b58)
+          data = decode_rpc_instruction_data(ix['data'])
 
           trace = { kind: :inner, outer_index: outer_index, inner_index: inner_index }
           trace[:stack_height] = ix['stackHeight'] unless ix['stackHeight'].nil?

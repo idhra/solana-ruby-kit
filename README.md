@@ -282,23 +282,29 @@ rpc.get_latest_blockhash                      # resp.value.blockhash, .last_vali
 rpc.get_account_info(address, encoding: 'base64')
 rpc.get_multiple_accounts([addr1, addr2])
 rpc.get_program_accounts(program_address)
-rpc.get_signature_statuses([sig_str])
+rpc.get_program_accounts(TOKEN_PROGRAM, filters: [
+  'tokenAccountState',                                  # initialized token accounts only
+  { 'memcmp' => { 'offset' => 0, 'bytes' => mint } },   # base58 (default encoding)
+  { 'memcmp' => { 'offset' => 44, 'bytes' => [1] } }    # raw byte values, no 'encoding'
+], data_slice: { 'offset' => 0, 'length' => 64 }, sort_results: false)
+rpc.get_signature_statuses([sig_str], commitment: :finalized)   # server default: processed
 rpc.is_blockhash_valid(blockhash, commitment: :confirmed)
 rpc.get_minimum_balance_for_rent_exemption(data_length)
 rpc.get_transaction(signature, encoding: 'base64')
+rpc.get_transaction(signature, instruction_data_encoding: 'base64')  # json: data as [b64, 'base64']
 rpc.get_token_account_balance(token_account)
 rpc.get_token_accounts_by_owner(owner, mint: mint_address)
 rpc.get_epoch_info
 rpc.get_epoch_schedule
 rpc.get_block_time(slot)
-rpc.get_inflation_reward([address])
+rpc.get_inflation_reward([address])           # entries carry .commission_bps, .block_reward_amount
 rpc.get_signatures_for_address(address)
 rpc.get_vote_accounts
 rpc.get_ag_genesis_cert                      # Alpenglow genesis cert, or nil
 rpc.simulate_transaction(encoded_tx)
 rpc.simulate_transaction(encoded_tx, inner_instructions: true, inner_instructions_encoding: 'json')
 rpc.send_transaction(encoded_tx)
-rpc.request_airdrop(address, lamports)        # devnet / testnet only
+rpc.request_airdrop(address, lamports)        # devnet / testnet only; recent_blockhash: optional
 ```
 
 Errors:
@@ -764,6 +770,17 @@ Confirm.wait_for_confirmation(
   sig,
   commitment:   :confirmed,
   timeout_secs: 60
+)
+
+# Blockhash lifetime: raises Timeout::Error once the block height passes
+# last_valid_block_height — but only after checking that the transaction did
+# not land in that last valid block (in which case its status is returned),
+# so a retry after the error does not send it twice.
+Confirm.wait_for_blockheight_lifetime(
+  rpc,
+  sig,
+  last_valid_block_height: blockhash.last_valid_block_height,
+  commitment:              :confirmed
 )
 ```
 

@@ -170,7 +170,12 @@ module Solana::Ruby::Kit
           msg      = planner_create_new_message(ctx, &predicate)
           new_plan = { kind: :single, message: msg }
           tx_plans << new_plan
-          candidates << new_plan
+          # Outside a parallel parent, only the latest transaction may be topped
+          # up: offering the parent's earlier candidate would let a small later
+          # instruction jump ahead of a larger earlier one. Under a parallel
+          # parent order does not matter, and (as upstream) the parent's
+          # candidates stay on offer; the new message is already packed full.
+          candidates.replace([new_plan]) unless ctx[:parent]&.kind == :parallel
         end
       end
 
