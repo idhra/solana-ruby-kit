@@ -233,6 +233,8 @@ Txns = Solana::Ruby::Kit::Transactions
 # A lifetime constraint (blockhash or durable nonce) is optional at compile
 # time — omitting it writes 32 zero bytes into the blockhash field, which
 # must be replaced before the transaction is valid for submission.
+# Output is always legacy format, including for version 0 messages (address
+# lookup tables are not supported). Version 1 and above raise SolanaError.
 transaction = Txns.compile_transaction_message(message)
 
 # Partially sign (one or more keys, not necessarily all signers)

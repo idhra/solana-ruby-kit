@@ -111,6 +111,48 @@ RSpec.describe RubyKit::InstructionPlans do
     end
   end
 
+  # The planner used to size messages without their signatures, so plans near the
+  # limit compiled to transactions over 1232 bytes.
+  describe 'transaction size limit' do
+    let(:planner) { described_class.create_transaction_planner(create_transaction_message: create_transaction_message) }
+
+    def data_instruction(bytes)
+      RubyKit::Instructions::Instruction.new(program_address: system_program, accounts: [], data: 'x' * bytes)
+    end
+
+    def wire_size(message)
+      txs = RubyKit::Transactions
+      txs.wire_encode_transaction(txs.compile_transaction_message(message)).bytesize
+    end
+
+    # Wire bytes left for data once an instruction with a 2-byte data length is added.
+    let(:largest_data) do
+      with_ix = RubyKit::TransactionMessages.append_instructions(create_transaction_message.call, [data_instruction(200)])
+      1232 - wire_size(with_ix) + 200
+    end
+
+    it 'accepts an instruction that exactly fills the transaction' do
+      plan = planner.call(described_class.single_instruction_plan(data_instruction(largest_data)))
+      expect(wire_size(plan.message)).to eq(1232)
+    end
+
+    it 'rejects an instruction one byte larger' do
+      expect { planner.call(described_class.single_instruction_plan(data_instruction(largest_data + 1))) }
+        .to raise_error(RubyKit::SolanaError) { |e|
+          expect(e.code).to eq(RubyKit::SolanaError::INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN)
+        }
+    end
+
+    it 'keeps every transaction from a linear message packer within the limit' do
+      packer = described_class.get_linear_message_packer_instruction_plan(
+        total_length: 3000, get_instruction: ->(_offset, length) { data_instruction(length) }
+      )
+      messages = planner.call(packer).plans.map(&:message)
+      expect(messages.map { |m| wire_size(m) }).to all(be <= 1232)
+      expect(messages.sum { |m| m.instructions.sum { |ix| ix.data.bytesize } }).to eq(3000)
+    end
+  end
+
   # kit b1d1e47a: inside a sequential plan a message packer may only top up its
   # latest transaction. Before, the parent's candidate stayed on offer, so a
   # small later instruction (I3) could jump ahead of a larger earlier one (I2).

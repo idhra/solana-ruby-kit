@@ -23,12 +23,13 @@ module Solana::Ruby::Kit
 
     extend self
 
-    # Returns the compiled byte-size of a transaction message.
+    # Returns the wire size in bytes of the transaction a message compiles to,
+    # including the signature count and one 64-byte slot per required signer.
     # Mirrors `getTransactionMessageSize()` from @solana/transactions.
     # The message must have a fee payer and a blockhash lifetime set.
     sig { params(message: TransactionMessages::TransactionMessage).returns(Integer) }
     def get_transaction_message_size(message)
-      compile_transaction_message(message).message_bytes.bytesize
+      wire_encode_transaction(compile_transaction_message(message)).bytesize
     end
 
     # ---------------------------------------------------------------------------
@@ -36,8 +37,10 @@ module Solana::Ruby::Kit
     # ---------------------------------------------------------------------------
     # Compiles a TransactionMessage into a Transaction ready for signing.
     #
-    # Only legacy (version: :legacy) transactions are supported; the serialised
-    # format follows the Solana on-wire message layout:
+    # Only the legacy format is produced. A version 0 message is also compiled to
+    # legacy bytes, since address lookup tables are not supported. Version 1 and
+    # above raise TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED. The serialised format
+    # follows the Solana on-wire message layout:
     #
     #   [header: 3 bytes]
     #   [compact-u16 account count] [32-byte addresses …]
@@ -57,6 +60,14 @@ module Solana::Ruby::Kit
     # submitting to the RPC node via sendTransaction.
     sig { params(message: TransactionMessages::TransactionMessage).returns(Transaction) }
     def compile_transaction_message(message)
+      version = message.version
+      if version.is_a?(Integer) && version >= 1
+        Kernel.raise SolanaError.new(
+          SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED,
+          { unsupported_version: version }
+        )
+      end
+
       Kernel.raise SolanaError.new(:SOLANA_ERROR__TRANSACTION__FEE_PAYER_MISSING) if message.fee_payer.nil?
       fee_payer = T.must(message.fee_payer)
 

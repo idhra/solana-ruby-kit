@@ -108,6 +108,49 @@ RSpec.describe RubyKit::Transactions do
     it 'compiles with a blockhash lifetime as before' do
       expect(compiled_tx).to be_a(RubyKit::Transactions::Transaction)
     end
+
+    # Before, these silently produced a legacy transaction.
+    [1, 2].each do |version|
+      it "rejects a version #{version} message" do
+        msg = RubyKit::TransactionMessages.create_transaction_message(version: version)
+        msg = RubyKit::TransactionMessages.set_fee_payer(fee_payer_addr, msg)
+
+        expect { described_class.compile_transaction_message(msg) }.to raise_error(RubyKit::SolanaError) { |e|
+          expect(e.code).to eq(RubyKit::SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED)
+          expect(e.context).to eq(unsupported_version: version)
+        }
+      end
+    end
+
+    it 'still compiles a version 0 message to legacy bytes' do
+      msg = RubyKit::TransactionMessages.create_transaction_message(version: 0)
+      msg = RubyKit::TransactionMessages.set_fee_payer(fee_payer_addr, msg)
+      expect(described_class.compile_transaction_message(msg).message_bytes.getbyte(0)).to eq(1)
+    end
+  end
+
+  describe '.get_transaction_message_size' do
+    it 'matches the signed wire size, counting a signature per signer' do
+      cosigner = RbNaCl::SigningKey.generate
+      meta = RubyKit::Instructions::AccountMeta.new(
+        address: RubyKit::Addresses.get_address_from_public_key(cosigner.verify_key),
+        role:    RubyKit::Instructions::AccountRole::READONLY_SIGNER
+      )
+      ix = RubyKit::Instructions::Instruction.new(
+        program_address: RubyKit::Addresses.address('11111111111111111111111111111111'),
+        accounts: [meta], data: 'hi'
+      )
+      msg = RubyKit::TransactionMessages.create_transaction_message(version: :legacy)
+      msg = RubyKit::TransactionMessages.set_fee_payer(fee_payer_addr, msg)
+      msg = RubyKit::TransactionMessages.append_instructions(msg, [ix])
+
+      signed = described_class.sign_transaction(
+        [fee_payer_kp, cosigner], described_class.compile_transaction_message(msg)
+      )
+      size = described_class.get_transaction_message_size(msg)
+      expect(size).to eq(described_class.wire_encode_transaction(signed).bytesize)
+      expect(size).to eq(signed.message_bytes.bytesize + 1 + (2 * 64))
+    end
   end
 
   # ── SendableTransaction helpers (#482) ────────────────────────────────────
