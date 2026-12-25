@@ -163,7 +163,8 @@ module Solana::Ruby::Kit
               with_base  = TransactionMessages.append_instructions(message, [base_ix])
               base_size  = Transactions.get_transaction_message_size(with_base)
               # -1 leeway for compact-u16 headers
-              free_space = Transactions::TRANSACTION_SIZE_LIMIT - base_size - 1
+              size_limit = Transactions.get_transaction_message_size_limit(message)
+              free_space = size_limit - base_size - 1
 
               if free_space <= 0
                 msg_size = Transactions.get_transaction_message_size(message)
@@ -171,7 +172,7 @@ module Solana::Ruby::Kit
                   SolanaError::INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN,
                   {
                     num_bytes_required: base_size - msg_size + 1,
-                    num_free_bytes:     Transactions::TRANSACTION_SIZE_LIMIT - msg_size - 1
+                    num_free_bytes:     size_limit - msg_size - 1
                   }
                 )
               end
@@ -219,7 +220,7 @@ module Solana::Ruby::Kit
 
                 next_packed = TransactionMessages.append_instructions(packed, [T.must(instructions[i])])
                 next_size   = Transactions.get_transaction_message_size(next_packed)
-                size_limit  = Transactions::TRANSACTION_SIZE_LIMIT
+                size_limit  = Transactions.get_transaction_message_size_limit(next_packed)
 
                 if i == start_idx
                   # The count was already asserted above, so the first instruction can

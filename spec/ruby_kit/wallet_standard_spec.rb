@@ -115,17 +115,18 @@ RSpec.describe RubyKit::WalletStandard do
           end
       end
 
-      # The signature count is a shortU16; since kit 56b49609 a chain longer than
+      # The account count is a shortU16; since kit 56b49609 a chain longer than
       # three bytes, or one decoding past 65535, is rejected rather than read on.
-      it 'rejects a signature count whose shortU16 chain exceeds three bytes' do
-        expect { described_class.decode_wire_transaction([0xff, 0xff, 0xff, 0x00].pack('C*')) }
+      # (So is the signature count, but its high bit marks a version instead.)
+      it 'rejects an account count whose shortU16 chain exceeds three bytes' do
+        expect { described_class.decode_wire_transaction([0, 0, 0, 0, 0xff, 0xff, 0xff, 0x00].pack('C*')) }
           .to raise_error(RubyKit::SolanaError) { |e|
             expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_BYTE_LENGTH)
           }
       end
 
-      it 'rejects a signature count whose shortU16 decodes above 65535' do
-        expect { described_class.decode_wire_transaction([0x80, 0x80, 0x04].pack('C*')) }
+      it 'rejects an account count whose shortU16 decodes above 65535' do
+        expect { described_class.decode_wire_transaction([0, 0, 0, 0, 0x80, 0x80, 0x04].pack('C*')) }
           .to raise_error(RubyKit::SolanaError) { |e|
             expect(e.code).to eq(RubyKit::SolanaError::CODECS__NUMBER_OUT_OF_RANGE)
           }
@@ -173,10 +174,26 @@ RSpec.describe RubyKit::WalletStandard do
       end
 
       # kit 11966063: shortU16 alias encodings are rejected here too.
-      it 'rejects a non-minimal shortU16 signature count' do
-        expect { described_class.decode_wire_transaction([0x81, 0x00].pack('C*')) }
+      it 'rejects a non-minimal shortU16 account count' do
+        expect { described_class.decode_wire_transaction([0, 0, 0, 0, 0x81, 0x00].pack('C*')) }
           .to raise_error(RubyKit::SolanaError) { |e|
             expect(e.code).to eq(RubyKit::SolanaError::CODECS__INVALID_BYTE_LENGTH)
+          }
+      end
+
+      it 'rejects a version 0 transaction that starts with its message' do
+        expect_invalid_wire([0x80, 1, 0, 0].pack('C*'), /must start with their signatures/)
+      end
+
+      it 'rejects a version 1 message that follows its signatures' do
+        expect_invalid_wire([0, 0x81, 0, 0, 0, 0].pack('C*'), /version 1 transactions must start with their message/)
+      end
+
+      it 'rejects versions it does not know' do
+        expect { described_class.decode_wire_transaction([0x82, 1, 0, 0].pack('C*')) }
+          .to raise_error(RubyKit::SolanaError) { |e|
+            expect(e.code).to eq(RubyKit::SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED)
+            expect(e.context).to eq(unsupported_version: 2)
           }
       end
 

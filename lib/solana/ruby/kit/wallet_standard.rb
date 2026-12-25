@@ -6,6 +6,7 @@ require 'rbnacl'
 require_relative 'addresses/address'
 require_relative 'keys/signatures'
 require_relative 'transactions/transaction'
+require_relative 'transaction_messages/transaction_message'
 require_relative 'errors'
 
 module Solana::Ruby::Kit
@@ -54,6 +55,10 @@ module Solana::Ruby::Kit
     DISCONNECT                = T.let('standard:disconnect',           String)
     EVENTS                    = T.let('standard:events',               String)
 
+    # Where a version 1 message's account addresses start: version (1), header (3),
+    # config mask (4), lifetime token (32), instruction count (1), account count (1).
+    V1_STATIC_ACCOUNTS_OFFSET = T.let(42, Integer)
+
     extend self
 
     # ── Wire-format decoder ───────────────────────────────────────────────────
@@ -71,96 +76,38 @@ module Solana::Ruby::Kit
     #   [64 bytes × n]      signature slots (all-zero slot means unfilled)
     #   [message bytes …]
     #
+    # A version 1 transaction is the message bytes followed by the signature
+    # slots; the message header says how many there are.
+    #
     # The returned Transaction carries:
     #   +message_bytes+  — raw bytes that were (or will be) signed
     #   +signatures+     — ordered Hash of signer_address → raw_sig_bytes or nil
     #
-    # Raises +SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT+ for malformed input.
+    # Raises +SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT+ for malformed input, and
+    # +SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED+ for version 2 and above.
     #
     # Mirrors +getTransactionDecoder()+ from @solana/transactions.
     sig { params(wire_bytes: String).returns(Transactions::Transaction) }
     def decode_wire_transaction(wire_bytes)
-      bytes  = coerce_to_binary(wire_bytes)
-      offset = 0
+      bytes = coerce_to_binary(wire_bytes)
 
-      # 1. Signature count (compact-u16)
-      sig_count, offset = decode_compact_u16(bytes, offset)
-      if sig_count > 19
-        Kernel.raise SolanaError.new(
-          SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
-          reason: "signature count #{sig_count} exceeds the maximum of 19"
-        )
+      # A signature count is at most 19, so a first byte with the high bit set is
+      # the version byte of a transaction that puts its message first.
+      first_byte = bytes.getbyte(0).to_i
+      if (first_byte & 0x80).zero?
+        message_bytes, raw_sigs = split_signatures_first(bytes)
+        signer_addrs = legacy_or_v0_signer_addresses(message_bytes)
+      else
+        assert_message_first_version(first_byte & 0x7f)
+        message_bytes, raw_sigs = split_message_first(bytes)
+        signer_addrs = v1_signer_addresses(message_bytes)
       end
 
-      # 2. Signature slots — 64 bytes each; all-zero means the slot is unfilled.
-      zero64   = ("\x00" * 64).b
-      raw_sigs = T.let([], T::Array[T.nilable(String)])
-      sig_count.times do
-        slot = bytes[offset, 64]
-        if slot.nil? || slot.bytesize != 64
-          Kernel.raise SolanaError.new(
-            SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
-            reason: 'truncated signature slot'
-          )
-        end
-        raw_sigs << (slot.b == zero64 ? nil : slot.b)
-        offset += 64
-      end
-
-      # 3. Everything after the signatures section is the message.
-      msg_slice = bytes[offset..]
-      if msg_slice.nil? || msg_slice.empty?
-        Kernel.raise SolanaError.new(
-          SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
-          reason: 'message section is missing'
-        )
-      end
-      message_bytes = msg_slice.b
-
-      # 4. Determine version and locate the message header.
-      #    Legacy transactions:   first byte = num_required_signatures (0..127)
-      #    Versioned (v0) trans.: first byte = 0x80 | version  (≥ 128); skip it.
-      msg_pos    = 0
-      first_byte = message_bytes.getbyte(msg_pos).to_i
-      msg_pos   += 1 if (first_byte & 0x80) != 0
-
-      num_required_sigs = message_bytes.getbyte(msg_pos).to_i
-      msg_pos += 1
-      msg_pos += 2  # skip num_readonly_signed + num_readonly_unsigned
-
-      # 5. Parse the account list to recover signer addresses.
-      num_accounts, msg_pos = decode_compact_u16(message_bytes, msg_pos)
-      if msg_pos + (num_accounts * 32) > message_bytes.bytesize
-        Kernel.raise SolanaError.new(
-          SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
-          reason: 'account table truncated'
-        )
-      end
-
-      account_addrs = T.let([], T::Array[String])
-      num_accounts.times do
-        account_addrs << Addresses.encode_address(T.must(message_bytes[msg_pos, 32]).b)
-        msg_pos += 32
-      end
-
-      # 6. Build the signatures map.
-      #    The first +num_required_sigs+ accounts in the account table are the
-      #    signers; their raw_sigs slots are positionally aligned.
-      #    The header cannot require more signatures than there are static
-      #    addresses: without this check the slice silently returns fewer
-      #    signers than +num_required_sigs+.
-      if num_required_sigs > num_accounts
-        Kernel.raise SolanaError.new(
-          SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
-          reason: "header requires #{num_required_sigs} signatures but the message has only #{num_accounts} addresses"
-        )
-      end
-      signer_addrs = T.must(account_addrs[0, num_required_sigs])
       # Every signer has a slot (all-zero when unsigned), so the counts must agree.
-      if signer_addrs.length != sig_count
+      if signer_addrs.length != raw_sigs.length
         Kernel.raise SolanaError.new(
           SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT,
-          reason: "message requires #{signer_addrs.length} signatures but #{sig_count} were provided"
+          reason: "message requires #{signer_addrs.length} signatures but #{raw_sigs.length} were provided"
         )
       end
       signatures = T.let({}, T::Hash[String, T.nilable(String)])
@@ -252,6 +199,114 @@ module Solana::Ruby::Kit
       end
     end
     private_class_method :coerce_to_binary
+
+    sig { params(reason: String).returns(T.noreturn) }
+    def raise_invalid_wire_format(reason)
+      Kernel.raise SolanaError.new(SolanaError::WALLET_STANDARD__INVALID_WIRE_FORMAT, reason: reason)
+    end
+    private_class_method :raise_invalid_wire_format
+
+    sig { params(version: Integer).void }
+    def assert_message_first_version(version)
+      return if version == TransactionMessages::V1_VERSION
+
+      raise_invalid_wire_format('version 0 transactions must start with their signatures') if version.zero?
+      Kernel.raise SolanaError.new(
+        SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED,
+        { unsupported_version: version }
+      )
+    end
+    private_class_method :assert_message_first_version
+
+    # Splits a legacy or v0 transaction into its message and signature slots.
+    sig { params(bytes: String).returns([String, T::Array[T.nilable(String)]]) }
+    def split_signatures_first(bytes)
+      sig_count, offset = decode_compact_u16(bytes, 0)
+      raise_invalid_wire_format("signature count #{sig_count} exceeds the maximum of 19") if sig_count > 19
+
+      raw_sigs = read_signature_slots(bytes, offset, sig_count)
+      message  = bytes[(offset + (sig_count * 64))..]
+      raise_invalid_wire_format('message section is missing') if message.nil? || message.empty?
+
+      [message.b, raw_sigs]
+    end
+    private_class_method :split_signatures_first
+
+    # Splits a version 1 transaction into its message and signature slots. The
+    # message is everything before the slots, so its length needs no parsing.
+    sig { params(bytes: String).returns([String, T::Array[T.nilable(String)]]) }
+    def split_message_first(bytes)
+      sig_count      = bytes.getbyte(1).to_i
+      message_length = bytes.bytesize - (sig_count * 64)
+      if message_length < V1_STATIC_ACCOUNTS_OFFSET
+        raise_invalid_wire_format("too short for a version 1 message with #{sig_count} signatures")
+      end
+
+      [T.must(bytes[0, message_length]).b, read_signature_slots(bytes, message_length, sig_count)]
+    end
+    private_class_method :split_message_first
+
+    # Reads +count+ 64-byte slots; all-zero means the slot is unfilled.
+    sig { params(bytes: String, offset: Integer, count: Integer).returns(T::Array[T.nilable(String)]) }
+    def read_signature_slots(bytes, offset, count)
+      zero64 = ("\x00" * 64).b
+      Array.new(count) do |i|
+        slot = bytes[offset + (i * 64), 64]
+        raise_invalid_wire_format('truncated signature slot') if slot.nil? || slot.bytesize != 64
+
+        slot.b == zero64 ? nil : slot.b
+      end
+    end
+    private_class_method :read_signature_slots
+
+    # Legacy messages start with the header, whose first byte is the number of
+    # required signatures; v0 messages put a version byte before it.
+    sig { params(message_bytes: String).returns(T::Array[String]) }
+    def legacy_or_v0_signer_addresses(message_bytes)
+      first_byte = message_bytes.getbyte(0).to_i
+      header_pos = 0
+      if (first_byte & 0x80) != 0
+        version = first_byte & 0x7f
+        raise_invalid_wire_format("version #{version} transactions must start with their message") unless version.zero?
+        header_pos = 1
+      end
+
+      num_required = message_bytes.getbyte(header_pos).to_i
+      num_accounts, accounts_pos = decode_compact_u16(message_bytes, header_pos + 3)
+      read_signer_addresses(message_bytes, accounts_pos, num_accounts, num_required)
+    end
+    private_class_method :legacy_or_v0_signer_addresses
+
+    sig { params(message_bytes: String).returns(T::Array[String]) }
+    def v1_signer_addresses(message_bytes)
+      num_required = message_bytes.getbyte(1).to_i
+      num_accounts = message_bytes.getbyte(V1_STATIC_ACCOUNTS_OFFSET - 1).to_i
+      read_signer_addresses(message_bytes, V1_STATIC_ACCOUNTS_OFFSET, num_accounts, num_required)
+    end
+    private_class_method :v1_signer_addresses
+
+    # The signers are the first +num_required+ accounts in the account table, and
+    # line up with the signature slots.
+    sig do
+      params(message_bytes: String, offset: Integer, num_accounts: Integer, num_required: Integer)
+        .returns(T::Array[String])
+    end
+    def read_signer_addresses(message_bytes, offset, num_accounts, num_required)
+      if offset + (num_accounts * 32) > message_bytes.bytesize
+        raise_invalid_wire_format('account table truncated')
+      end
+      # Without this check we would silently return fewer signers than required.
+      if num_required > num_accounts
+        raise_invalid_wire_format(
+          "header requires #{num_required} signatures but the message has only #{num_accounts} addresses"
+        )
+      end
+
+      Array.new(num_required) do |i|
+        Addresses.encode_address(T.must(message_bytes[offset + (i * 32), 32]).b)
+      end
+    end
+    private_class_method :read_signer_addresses
 
     # Reads a Solana compact-u16 from +bytes+ starting at +offset+.
     # Returns +[decoded_integer, next_offset]+.

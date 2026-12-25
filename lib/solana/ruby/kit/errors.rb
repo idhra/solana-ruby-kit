@@ -63,12 +63,20 @@ module Solana::Ruby::Kit
     TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED            = :SOLANA_ERROR__TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED
     # context: { mask: }
     TRANSACTION__INVALID_CONFIG_MASK_PRIORITY_FEE_BITS   = :SOLANA_ERROR__TRANSACTION__INVALID_CONFIG_MASK_PRIORITY_FEE_BITS
+    # context: { mask: }
+    TRANSACTION__INVALID_CONFIG_MASK_UNKNOWN_BITS        = :SOLANA_ERROR__TRANSACTION__INVALID_CONFIG_MASK_UNKNOWN_BITS
     # context: { actual_kind:, config_name:, expected_kind: }
     TRANSACTION__INVALID_CONFIG_VALUE_KIND               = :SOLANA_ERROR__TRANSACTION__INVALID_CONFIG_VALUE_KIND
     # context: { compute_unit_limit:, max_compute_unit_limit: }
     TRANSACTION__COMPUTE_UNIT_LIMIT_OUT_OF_RANGE         = :SOLANA_ERROR__TRANSACTION__COMPUTE_UNIT_LIMIT_OUT_OF_RANGE
     # context: { heap_size:, max_heap_size:, min_heap_size:, multiple_of: }
     TRANSACTION__INVALID_HEAP_SIZE                       = :SOLANA_ERROR__TRANSACTION__INVALID_HEAP_SIZE
+    # context: { actual_count:, max_allowed: }
+    TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES              = :SOLANA_ERROR__TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES
+    TRANSACTION__TOO_MANY_SIGNER_ADDRESSES               = :SOLANA_ERROR__TRANSACTION__TOO_MANY_SIGNER_ADDRESSES
+    TRANSACTION__TOO_MANY_INSTRUCTIONS                   = :SOLANA_ERROR__TRANSACTION__TOO_MANY_INSTRUCTIONS
+    # context: { actual_count:, instruction_index:, max_allowed: }
+    TRANSACTION__TOO_MANY_ACCOUNTS_IN_INSTRUCTION        = :SOLANA_ERROR__TRANSACTION__TOO_MANY_ACCOUNTS_IN_INSTRUCTION
     TRANSACTIONS__SEND_TRANSACTION_PREFLIGHT_FAILURE     = :SOLANA_ERROR__TRANSACTIONS__SEND_TRANSACTION_PREFLIGHT_FAILURE
     TRANSACTIONS__BLOCKHASH_NOT_FOUND                    = :SOLANA_ERROR__TRANSACTIONS__BLOCKHASH_NOT_FOUND
     TRANSACTIONS__FAILED_TRANSACTION_PLAN                = :SOLANA_ERROR__TRANSACTIONS__FAILED_TRANSACTION_PLAN
@@ -231,8 +239,13 @@ module Solana::Ruby::Kit
         TRANSACTION__FAILED_TO_DECOMPILE_INSTRUCTION_ACCOUNT_INDEX_OUT_OF_RANGE => 'Failed to decompile instruction: account index %{index} is out of range',
         TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED        => 'Transaction version %{unsupported_version} is not supported',
         TRANSACTION__INVALID_CONFIG_MASK_PRIORITY_FEE_BITS => 'Invalid transaction config mask: %{mask}. Bits 0 and 1 must match (both set or both unset)',
+        TRANSACTION__INVALID_CONFIG_MASK_UNKNOWN_BITS    => 'Invalid transaction config mask: %{mask}. It sets bits that are not assigned to any config value',
         TRANSACTION__INVALID_CONFIG_VALUE_KIND           => 'The transaction config value for %{config_name} has the incorrect kind. Expected %{expected_kind}, got %{actual_kind}.',
         TRANSACTION__COMPUTE_UNIT_LIMIT_OUT_OF_RANGE     => 'Transaction compute unit limit must be an integer in the range [0, %{max_compute_unit_limit}]. `%{compute_unit_limit}` given',
+        TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES          => 'Transaction has %{actual_count} unique account addresses but the maximum allowed is %{max_allowed}',
+        TRANSACTION__TOO_MANY_SIGNER_ADDRESSES           => 'Transaction has %{actual_count} unique signer addresses but the maximum allowed is %{max_allowed}',
+        TRANSACTION__TOO_MANY_INSTRUCTIONS               => 'Transaction has %{actual_count} instructions but the maximum allowed is %{max_allowed}',
+        TRANSACTION__TOO_MANY_ACCOUNTS_IN_INSTRUCTION    => 'The instruction at index %{instruction_index} has %{actual_count} account references but the maximum allowed is %{max_allowed}',
         TRANSACTION__INVALID_HEAP_SIZE                   => 'Transaction heap size must be an integer multiple of %{multiple_of} bytes in the range [%{min_heap_size}, %{max_heap_size}]. `%{heap_size}` given',
         TRANSACTIONS__SEND_TRANSACTION_PREFLIGHT_FAILURE => 'Transaction simulation failed: %{message}',
         TRANSACTIONS__BLOCKHASH_NOT_FOUND                => 'Blockhash not found',

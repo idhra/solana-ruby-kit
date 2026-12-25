@@ -45,10 +45,9 @@ module Solana::Ruby::Kit
     # MIN_HEAP_SIZE and MAX_HEAP_SIZE inclusive. This mirrors the transaction sanitization check
     # performed by the runtime.
     #
-    # Mirrors `assertIsValidHeapSize` from @solana/transaction-messages. Ruby has no heap-size
-    # setter of its own — the `RequestHeapFrame` instruction and the version 1 transaction config
-    # are both untranslated — so this is offered as a standalone check for callers building that
-    # instruction themselves.
+    # Mirrors `assertIsValidHeapSize` from @solana/transaction-messages. `set_transaction_message_config`
+    # applies it to version 1 messages. The `RequestHeapFrame` instruction used by other versions is
+    # untranslated, so callers building it themselves should call this check.
     sig { params(heap_size: T.untyped).void }
     def assert_is_valid_heap_size(heap_size)
       return if heap_size.is_a?(Integer) &&

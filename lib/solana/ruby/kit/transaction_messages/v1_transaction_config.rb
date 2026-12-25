@@ -5,6 +5,8 @@ require_relative '../errors'
 
 module Solana::Ruby::Kit
   module TransactionMessages
+    extend T::Sig
+
     # Set in a config mask when a priority fee is present. Both bits must match:
     # a mask with only one of them set is invalid.
     TRANSACTION_CONFIG_PRIORITY_FEE_LAMPORTS_BIT_MASK = T.let(0b11, Integer)
@@ -64,6 +66,22 @@ module Solana::Ruby::Kit
     sig { params(mask: Integer).returns(T::Boolean) }
     def transaction_config_mask_has_heap_size?(mask)
       (mask & TRANSACTION_CONFIG_HEAP_SIZE_BIT_MASK) != 0
+    end
+
+    # Raises TRANSACTION__INVALID_CONFIG_MASK_UNKNOWN_BITS if the mask sets a bit no
+    # field is assigned to. Such a bit may stand for a value of unknown width, so
+    # nothing after the config could be decoded reliably.
+    #
+    # Upstream has this check on an unmerged branch (`reject-unknown-config-mask-bits`).
+    sig { params(mask: Integer).void }
+    def assert_no_unknown_transaction_config_mask_bits(mask)
+      known = TRANSACTION_CONFIG_PRIORITY_FEE_LAMPORTS_BIT_MASK |
+              TRANSACTION_CONFIG_COMPUTE_UNIT_LIMIT_BIT_MASK |
+              TRANSACTION_CONFIG_LOADED_ACCOUNTS_DATA_SIZE_LIMIT_BIT_MASK |
+              TRANSACTION_CONFIG_HEAP_SIZE_BIT_MASK
+      return if (mask & ~known).zero?
+
+      Kernel.raise SolanaError.new(SolanaError::TRANSACTION__INVALID_CONFIG_MASK_UNKNOWN_BITS, { mask: mask })
     end
 
     # Computes the `config_mask` of a compiled version 1 message.

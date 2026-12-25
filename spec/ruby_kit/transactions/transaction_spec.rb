@@ -16,7 +16,7 @@ RSpec.describe RubyKit::Transactions do
   let(:addr_str) { signer.address.value }
 
   # Build a minimal transaction with one reserved signer slot.
-  let(:message_bytes) { RbNaCl::Random.random_bytes(64) }
+  let(:message_bytes) { "\x01".b + RbNaCl::Random.random_bytes(63) }
   let(:transaction) do
     RubyKit::Transactions::Transaction.new(
       message_bytes: message_bytes,
@@ -110,7 +110,7 @@ RSpec.describe RubyKit::Transactions do
     end
 
     # Before, these silently produced a legacy transaction.
-    [1, 2].each do |version|
+    [2, 3].each do |version|
       it "rejects a version #{version} message" do
         msg = RubyKit::TransactionMessages.create_transaction_message(version: version)
         msg = RubyKit::TransactionMessages.set_fee_payer(fee_payer_addr, msg)

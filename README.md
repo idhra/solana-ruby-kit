@@ -214,7 +214,17 @@ nonce_constraint = TxMsg::DurableNonceLifetimeConstraint.new(
 )
 msg = TxMsg.set_durable_nonce_lifetime(nonce_constraint, msg)
 
-# Version 1 transaction config: compile to a mask + values, and back.
+# Version 1 messages carry their resource limits and priority fee in a config rather
+# than in Compute Budget instructions. The compute unit and loaded accounts data size
+# setters above write to it when the message is version 1. Fields left nil keep their
+# existing value.
+v1_msg = TxMsg.create_transaction_message(version: 1)
+v1_msg = TxMsg.set_transaction_message_config(
+  TxMsg::V1TransactionConfig.new(compute_unit_limit: 300_000, priority_fee_lamports: 5_000), v1_msg
+)
+v1_msg.config.priority_fee_lamports  # => 5_000
+
+# Compile a config to a mask + values, and back.
 config = TxMsg::V1TransactionConfig.new(compute_unit_limit: 300_000, priority_fee_lamports: 5_000)
 mask   = TxMsg.get_transaction_config_mask(config)    # => 0b111
 values = TxMsg.get_transaction_config_values(config)  # => [u64 5_000, u32 300_000]
@@ -233,8 +243,9 @@ Txns = Solana::Ruby::Kit::Transactions
 # A lifetime constraint (blockhash or durable nonce) is optional at compile
 # time — omitting it writes 32 zero bytes into the blockhash field, which
 # must be replaced before the transaction is valid for submission.
-# Output is always legacy format, including for version 0 messages (address
-# lookup tables are not supported). Version 1 and above raise SolanaError.
+# Legacy and version 1 messages are supported. A version 0 message compiles to
+# legacy bytes (address lookup tables are not supported). Version 2 and above
+# raise SolanaError.
 transaction = Txns.compile_transaction_message(message)
 
 # Partially sign (one or more keys, not necessarily all signers)
@@ -244,7 +255,8 @@ tx = Txns.partially_sign_transaction([kp.signing_key], transaction)
 signed_tx = Txns.sign_transaction([kp.signing_key], transaction)
 
 # Encode the fully signed transaction for submission via sendTransaction.
-# Prepends compact-u16 signature count + 64-byte signatures to message bytes.
+# Prepends compact-u16 signature count + 64-byte signatures to message bytes;
+# version 1 appends the signatures instead, with no count.
 wire_bytes  = Txns.wire_encode_transaction(signed_tx)
 wire_base64 = Base64.strict_encode64(wire_bytes)
 
@@ -255,11 +267,13 @@ sig = Txns.get_signature_from_transaction(signed_tx)
 Txns.fully_signed_transaction?(tx)      # => true / false
 Txns.assert_fully_signed_transaction!(tx)
 
-Txns.within_size_limit?(tx)             # => true if wire size <= 1232 bytes
+Txns.within_size_limit?(tx)             # => true if within the limit for its version
 Txns.assert_within_size_limit!(tx)
 
 Txns::LEGACY_TRANSACTION_SIZE_LIMIT     # => 1232 (legacy and v0)
 Txns::V1_TRANSACTION_SIZE_LIMIT         # => 4096
+Txns.get_transaction_size_limit(tx)               # limit for a compiled transaction
+Txns.get_transaction_message_size_limit(message)  # limit for a message
 
 # Sendable = fully signed AND within size limit
 Txns.sendable_transaction?(signed_tx)   # => true / false
@@ -789,8 +803,8 @@ Confirm.wait_for_blockheight_lifetime(
 ### `Solana::Ruby::Kit::InstructionPlans` — `@solana/instruction-plans`
 
 Plan and execute instruction sequences that may span multiple transactions.
-The planner packs instructions into messages respecting the 1232-byte transaction
-size limit; the executor walks the resulting plan tree and sends each transaction.
+The planner packs instructions into messages respecting the transaction size
+limit for their version (1232 bytes, or 4096 for version 1); the executor walks the resulting plan tree and sends each transaction.
 
 ```ruby
 require 'base64'
@@ -902,7 +916,7 @@ one_per_message = Plans::MessagePackerInstructionPlan.new(
         Plans.assert_message_can_accommodate_size(
           current_size: Kit::Transactions.get_transaction_message_size(message),
           next_size:    Kit::Transactions.get_transaction_message_size(next_message),
-          size_limit:   Kit::Transactions::TRANSACTION_SIZE_LIMIT
+          size_limit:   Kit::Transactions.get_transaction_message_size_limit(next_message)
         )
         remaining.shift
         next_message
@@ -918,7 +932,7 @@ Server-side handling of the [Wallet Standard](https://github.com/wallet-standard
 `signTransaction` interface. A browser wallet (Phantom, Backpack, Solflare, …) signs a
 transaction and returns wire bytes; Rails decodes those bytes and verifies every Ed25519
 signature without broadcasting — because Solana addresses **are** Ed25519 public keys, no
-additional key lookup is required.
+additional key lookup is required. Legacy, v0 and v1 transactions are supported.
 
 Full worked examples: [Verify a Wallet-Signed Transaction in Rails](https://github.com/pzupan/solana-ruby-kit/wiki/Verify-a-Wallet-Signed-Transaction-in-Rails) and [Build a Transaction for Browser Signing](https://github.com/pzupan/solana-ruby-kit/wiki/Build-a-Transaction-for-Browser-Signing).
 
@@ -979,11 +993,9 @@ end
 > **Note** `'jsonParsed'` responses are not supported — their instructions are
 > pre-parsed by the server and lack raw bytes, so they can't be resolved here;
 > fetch with `'json'` or `'base64'` instead. Wire-format (`'base64'`/`'base58'`)
-> decoding only handles legacy and v0 transactions — Ruby's transaction compiler
-> doesn't produce v1 transactions yet either, so there is nothing to decompile
-> for that version. A `'json'` response is not wire-decoded, so it may be v1; its
-> `transactionConfig` lands in `compiled_message.config_mask` / `config_values`,
-> which `TransactionMessages.decompile_transaction_config` reads back.
+> decoding handles legacy, v0 and v1 transactions. For v1, the resource limits and
+> priority fee land in `compiled_message.config_mask` / `config_values`, which
+> `TransactionMessages.decompile_transaction_config` reads back.
 
 ## Error handling
 

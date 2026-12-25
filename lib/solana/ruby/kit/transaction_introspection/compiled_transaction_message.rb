@@ -3,6 +3,7 @@
 
 require_relative '../addresses/address'
 require_relative '../errors'
+require_relative '../transaction_messages/transaction_message'
 require_relative '../transaction_messages/v1_transaction_config'
 
 module Solana::Ruby::Kit
@@ -45,14 +46,11 @@ module Solana::Ruby::Kit
 
     extend self
 
-    # Decodes legacy or v0 compiled transaction message bytes (the
+    # Decodes legacy, v0 or v1 compiled transaction message bytes (the
     # `message_bytes` of a `Transactions::Transaction`) into a
     # CompiledTransactionMessage.
     #
-    # v1 messages use a different (message-first) wire envelope and are not
-    # decoded here — Ruby's wire compiler (`Transactions.compile_transaction_message`)
-    # does not yet produce v1 transactions either, so there is nothing to
-    # round-trip. Raises SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED
+    # Raises SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED
     # for any version this decoder cannot handle.
     #
     # Mirrors `getCompiledTransactionMessageDecoder()` from @solana/transaction-messages.
@@ -64,6 +62,8 @@ module Solana::Ruby::Kit
       first_byte = bytes.getbyte(0).to_i
       if (first_byte & 0x80) != 0
         version = first_byte & 0x7f
+        return decode_v1_message(bytes) if version == TransactionMessages::V1_VERSION
+
         unless version == 0
           Kernel.raise SolanaError.new(
             SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED,
@@ -126,6 +126,81 @@ module Solana::Ruby::Kit
     end
 
     # ── Private helpers ────────────────────────────────────────────────────────
+
+    # Decodes the layout documented on `Transactions.encode_v1_message`.
+    # Mirrors the v1 `getMessageDecoder()` from @solana/transaction-messages.
+    sig { params(bytes: String).returns(CompiledTransactionMessage) }
+    def decode_v1_message(bytes)
+      num_signers, num_readonly_signers, num_readonly_non_signers = read_bytes(bytes, 1, 3).unpack('C3')
+      config_mask    = T.cast(read_bytes(bytes, 4, 4).unpack1('V'), Integer)
+      lifetime_token = Addresses.encode_address(read_bytes(bytes, 8, 32))
+      num_instructions, offset = read_byte(bytes, 40)
+      num_accounts, offset     = read_byte(bytes, offset)
+
+      static_accounts = T.let([], T::Array[Addresses::Address])
+      num_accounts.times do
+        static_accounts << Addresses.address(Addresses.encode_address(read_bytes(bytes, offset, 32)))
+        offset += 32
+      end
+
+      config_values, offset = read_config_values(bytes, offset, config_mask)
+
+      ix_headers = T.let([], T::Array[T::Array[Integer]])
+      num_instructions.times do
+        ix_headers << T.unsafe(read_bytes(bytes, offset, 4).unpack('CCv'))
+        offset += 4
+      end
+
+      instructions = T.let([], T::Array[CompiledInstruction])
+      ix_headers.each do |program_address_index, num_ix_accounts, data_length|
+        account_indices = read_bytes(bytes, offset, T.must(num_ix_accounts)).bytes
+        offset += T.must(num_ix_accounts)
+        data = read_bytes(bytes, offset, T.must(data_length))
+        offset += T.must(data_length)
+        instructions << CompiledInstruction.new(
+          program_address_index: T.must(program_address_index), account_indices: account_indices, data: data
+        )
+      end
+
+      CompiledTransactionMessage.new(
+        version:         TransactionMessages::V1_VERSION,
+        header:          CompiledTransactionMessageHeader.new(
+          num_signer_accounts:              T.unsafe(num_signers),
+          num_readonly_signer_accounts:     T.unsafe(num_readonly_signers),
+          num_readonly_non_signer_accounts: T.unsafe(num_readonly_non_signers)
+        ),
+        static_accounts: static_accounts,
+        instructions:    instructions,
+        lifetime_token:  lifetime_token,
+        config_mask:     config_mask,
+        config_values:   config_values
+      )
+    end
+    private_class_method :decode_v1_message
+
+    # Reads the values flagged by +mask+, in the order of its bits.
+    sig do
+      params(bytes: String, offset: Integer, mask: Integer)
+        .returns([T::Array[TransactionMessages::CompiledTransactionConfigValue], Integer])
+    end
+    def read_config_values(bytes, offset, mask)
+      TransactionMessages.assert_no_unknown_transaction_config_mask_bits(mask)
+      kinds = [
+        (:u64 if TransactionMessages.transaction_config_mask_has_priority_fee?(mask)),
+        (:u32 if TransactionMessages.transaction_config_mask_has_compute_unit_limit?(mask)),
+        (:u32 if TransactionMessages.transaction_config_mask_has_loaded_accounts_data_size_limit?(mask)),
+        (:u32 if TransactionMessages.transaction_config_mask_has_heap_size?(mask))
+      ].compact
+
+      values = kinds.map do |kind|
+        length, directive = kind == :u64 ? [8, 'Q<'] : [4, 'V']
+        value = T.cast(read_bytes(bytes, offset, length).unpack1(directive), Integer)
+        offset += length
+        TransactionMessages::CompiledTransactionConfigValue.new(kind: kind, value: value)
+      end
+      [values, offset]
+    end
+    private_class_method :read_config_values
 
     sig { params(bytes: String, offset: Integer, length: Integer).returns(String) }
     def read_bytes(bytes, offset, length)

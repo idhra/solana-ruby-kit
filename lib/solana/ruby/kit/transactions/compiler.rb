@@ -13,15 +13,38 @@ module Solana::Ruby::Kit
     # Mirrors `LEGACY_TRANSACTION_SIZE_LIMIT` from @solana/transactions.
     LEGACY_TRANSACTION_SIZE_LIMIT = T.let(1232, Integer)
 
-    # The maximum size of a version 1 transaction in bytes. Nothing in Ruby compiles
-    # v1 transactions yet, so no size check here applies it.
+    # The maximum size of a version 1 transaction in bytes.
     # Mirrors `V1_TRANSACTION_SIZE_LIMIT` from @solana/transactions.
     V1_TRANSACTION_SIZE_LIMIT = T.let(4096, Integer)
 
-    # The limit Ruby enforces: every transaction it can compile is legacy-sized.
+    # The legacy limit under its original name. Size checks pick the limit by version;
+    # see get_transaction_size_limit and get_transaction_message_size_limit.
     TRANSACTION_SIZE_LIMIT = T.let(LEGACY_TRANSACTION_SIZE_LIMIT, Integer)
 
+    # What the version 1 format allows. Mirrors the checks in upstream's v1 `compileTransactionMessage()`.
+    V1_MAX_ACCOUNT_ADDRESSES       = T.let(64, Integer)
+    V1_MAX_SIGNER_ADDRESSES        = T.let(12, Integer)
+    V1_MAX_INSTRUCTIONS            = T.let(64, Integer)
+    V1_MAX_ACCOUNTS_IN_INSTRUCTION = T.let(255, Integer)
+
+    # Set on the first byte of a versioned message; the low 7 bits are the version.
+    VERSION_FLAG_MASK = T.let(0x80, Integer)
+
     extend self
+
+    # Returns the maximum wire size in bytes of a transaction, given its version.
+    # Mirrors `getTransactionSizeLimit()` from @solana/transactions.
+    sig { params(transaction: AnyTransaction).returns(Integer) }
+    def get_transaction_size_limit(transaction)
+      size_limit_for_version(message_bytes_version(transaction.message_bytes))
+    end
+
+    # Returns the maximum wire size in bytes of the transaction a message compiles to.
+    # Mirrors `getTransactionMessageSizeLimit()` from @solana/transactions.
+    sig { params(message: TransactionMessages::TransactionMessage).returns(Integer) }
+    def get_transaction_message_size_limit(message)
+      size_limit_for_version(message.version)
+    end
 
     # Returns the wire size in bytes of the transaction a message compiles to,
     # including the signature count and one 64-byte slot per required signer.
@@ -37,10 +60,10 @@ module Solana::Ruby::Kit
     # ---------------------------------------------------------------------------
     # Compiles a TransactionMessage into a Transaction ready for signing.
     #
-    # Only the legacy format is produced. A version 0 message is also compiled to
-    # legacy bytes, since address lookup tables are not supported. Version 1 and
-    # above raise TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED. The serialised format
-    # follows the Solana on-wire message layout:
+    # Produces the legacy and version 1 formats. A version 0 message is compiled to
+    # legacy bytes, since address lookup tables are not supported. Version 2 and
+    # above raise TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED. See encode_v1_message
+    # for the version 1 layout; the legacy layout is:
     #
     #   [header: 3 bytes]
     #   [compact-u16 account count] [32-byte addresses …]
@@ -61,12 +84,7 @@ module Solana::Ruby::Kit
     sig { params(message: TransactionMessages::TransactionMessage).returns(Transaction) }
     def compile_transaction_message(message)
       version = message.version
-      if version.is_a?(Integer) && version >= 1
-        Kernel.raise SolanaError.new(
-          SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED,
-          { unsupported_version: version }
-        )
-      end
+      raise_version_not_supported(version) if version.is_a?(Integer) && version >= 2
 
       Kernel.raise SolanaError.new(:SOLANA_ERROR__TRANSACTION__FEE_PAYER_MISSING) if message.fee_payer.nil?
       fee_payer = T.must(message.fee_payer)
@@ -135,13 +153,7 @@ module Solana::Ruby::Kit
 
       header = [num_required_sigs, num_readonly_signed, num_readonly_unsigned].pack('CCC').b
 
-      # ── 5. Account addresses section ───────────────────────────────────────
-      accounts_section = encode_compact_u16(ordered.size)
-      ordered.each do |addr_str|
-        accounts_section = accounts_section + Addresses.decode_address(Addresses::Address.new(addr_str))
-      end
-
-      # ── 6. Recent blockhash (32 bytes) ─────────────────────────────────────
+      # ── 5. Recent blockhash (32 bytes) ─────────────────────────────────────
       # Mirrors upstream compile-transaction.ts #581:
       #   - BlockhashLifetime → use the blockhash bytes
       #   - DurableNonceLifetime → use the nonce value bytes (stored in the same field)
@@ -156,7 +168,23 @@ module Solana::Ruby::Kit
           ("\x00" * 32).b
         end
 
-      # ── 7. Instructions section ────────────────────────────────────────────
+      # ── 6. Signatures map (one nil slot per required signer) ───────────────
+      signer_addresses = [fp] + writable_signers + readonly_signers
+      signatures = T.let({}, T::Hash[String, T.nilable(String)])
+      signer_addresses.each { |addr| signatures[addr] = nil }
+
+      if version == TransactionMessages::V1_VERSION
+        v1_bytes = encode_v1_message(message, header, blockhash_bytes, account_index, num_required_sigs)
+        return Transaction.new(message_bytes: v1_bytes, signatures: signatures)
+      end
+
+      # ── 7. Account addresses section ───────────────────────────────────────
+      accounts_section = encode_compact_u16(ordered.size)
+      ordered.each do |addr_str|
+        accounts_section = accounts_section + Addresses.decode_address(Addresses::Address.new(addr_str))
+      end
+
+      # ── 8. Instructions section ────────────────────────────────────────────
       ixs_section = encode_compact_u16(message.instructions.size)
 
       message.instructions.each do |ix|
@@ -175,11 +203,6 @@ module Solana::Ruby::Kit
 
       message_bytes = (header + accounts_section + blockhash_bytes + ixs_section).b
 
-      # ── 8. Signatures map (one nil slot per required signer) ───────────────
-      signer_addresses = [fp] + writable_signers + readonly_signers
-      signatures = T.let({}, T::Hash[String, T.nilable(String)])
-      signer_addresses.each { |addr| signatures[addr] = nil }
-
       Transaction.new(message_bytes: message_bytes, signatures: signatures)
     end
 
@@ -193,12 +216,29 @@ module Solana::Ruby::Kit
     #   [64-byte signature or 64 zero bytes if nil] × count
     #   [message bytes]
     #
+    # A version 1 transaction puts the message first, followed by the signatures with
+    # no count: the message header already says how many there are.
+    #
     # The result is a binary String; base64-encode it before sending via HTTP.
     sig { params(transaction: AnyTransaction).returns(String) }
     def wire_encode_transaction(transaction)
       sigs    = transaction.signatures
+      version = message_bytes_version(transaction.message_bytes)
+      raise_version_not_supported(version) if version.is_a?(Integer) && version >= 2
+
       header  = encode_compact_u16(sigs.size)
       sig_bytes = sigs.values.map { |s| (s || ("\x00" * 64)).b }.join
+
+      if version == TransactionMessages::V1_VERSION
+        num_required = transaction.message_bytes.getbyte(1)
+        if sigs.size != num_required
+          Kernel.raise SolanaError.new(
+            SolanaError::CODECS__INVALID_NUMBER_OF_ITEMS,
+            { codec_description: 'signatures', expected: num_required, actual: sigs.size }
+          )
+        end
+        return (transaction.message_bytes + sig_bytes).b
+      end
 
       (header + sig_bytes + transaction.message_bytes).b
     end
@@ -206,6 +246,109 @@ module Solana::Ruby::Kit
     # ---------------------------------------------------------------------------
     # Private helpers
     # ---------------------------------------------------------------------------
+
+    # Serialises a version 1 message (SIMD-0385):
+    #
+    #   [0x81] [header: 3 bytes] [config mask: u32] [lifetime token: 32 bytes]
+    #   [instruction count: u8] [account count: u8] [32-byte addresses …]
+    #   [config values: u64 priority fee, then u32s, for the fields in the mask]
+    #   [per instruction: program_id_index u8, account count u8, data length u16]
+    #   [per instruction: account indices u8 …, data bytes]
+    #
+    # Mirrors the v1 `compileTransactionMessage()` and `getMessageEncoder()` from
+    # @solana/transaction-messages.
+    sig do
+      params(
+        message:         TransactionMessages::TransactionMessage,
+        header:          String,
+        lifetime_bytes:  String,
+        account_index:   T::Hash[String, Integer],
+        num_signers:     Integer
+      ).returns(String)
+    end
+    def encode_v1_message(message, header, lifetime_bytes, account_index, num_signers)
+      instructions = message.instructions
+      assert_v1_count(SolanaError::TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES, account_index.size, V1_MAX_ACCOUNT_ADDRESSES)
+      assert_v1_count(SolanaError::TRANSACTION__TOO_MANY_SIGNER_ADDRESSES, num_signers, V1_MAX_SIGNER_ADDRESSES)
+      assert_v1_count(SolanaError::TRANSACTION__TOO_MANY_INSTRUCTIONS, instructions.size, V1_MAX_INSTRUCTIONS)
+      instructions.each_with_index do |ix, i|
+        assert_v1_count(
+          SolanaError::TRANSACTION__TOO_MANY_ACCOUNTS_IN_INSTRUCTION,
+          (ix.accounts || []).size, V1_MAX_ACCOUNTS_IN_INSTRUCTION, { instruction_index: i }
+        )
+      end
+
+      config        = message.config || TransactionMessages::V1TransactionConfig.new
+      addresses     = account_index.keys.map { |addr| Addresses.decode_address(Addresses::Address.new(addr)) }.join
+      config_values = TransactionMessages.get_transaction_config_values(config).map { |v| encode_uint(v.kind, v.value) }.join
+
+      ix_headers = instructions.map do |ix|
+        [T.must(account_index[ix.program_address.value]), (ix.accounts || []).size].pack('CC') +
+          encode_uint(:u16, (ix.data || '').bytesize)
+      end.join
+      ix_payloads = instructions.map do |ix|
+        (ix.accounts || []).map { |m| T.must(account_index[m.address.value]) }.pack('C*') + (ix.data || '').b
+      end.join
+
+      [
+        [VERSION_FLAG_MASK | TransactionMessages::V1_VERSION].pack('C'), header,
+        encode_uint(:u32, TransactionMessages.get_transaction_config_mask(config)), lifetime_bytes,
+        [instructions.size, account_index.size].pack('CC'), addresses, config_values, ix_headers, ix_payloads
+      ].map(&:b).join.b
+    end
+    private_class_method :encode_v1_message
+
+    sig { params(code: Symbol, count: Integer, max: Integer, context: T::Hash[Symbol, T.untyped]).void }
+    def assert_v1_count(code, count, max, context = {})
+      return if count <= max
+
+      Kernel.raise SolanaError.new(code, { actual_count: count, max_allowed: max, **context })
+    end
+    private_class_method :assert_v1_count
+
+    # Encodes a little-endian unsigned integer, raising if it does not fit:
+    # `Array#pack` would silently truncate it.
+    sig { params(kind: Symbol, value: Integer).returns(String) }
+    def encode_uint(kind, value)
+      bits, directive = { u16: [16, 'v'], u32: [32, 'V'], u64: [64, 'Q<'] }.fetch(kind)
+      max = (1 << bits) - 1
+      unless value.between?(0, max)
+        Kernel.raise SolanaError.new(
+          SolanaError::CODECS__NUMBER_OUT_OF_RANGE,
+          { codec_description: kind.to_s, min: 0, max: max, value: value }
+        )
+      end
+      [value].pack(directive).b
+    end
+    private_class_method :encode_uint
+
+    # The version of a compiled message: `:legacy`, or the number in its first byte.
+    sig { params(message_bytes: String).returns(T.any(Symbol, Integer)) }
+    def message_bytes_version(message_bytes)
+      first_byte = message_bytes.getbyte(0).to_i
+      return TransactionMessages::LEGACY_VERSION if (first_byte & VERSION_FLAG_MASK).zero?
+
+      first_byte & ~VERSION_FLAG_MASK
+    end
+    private_class_method :message_bytes_version
+
+    sig { params(version: T.untyped).returns(Integer) }
+    def size_limit_for_version(version)
+      return LEGACY_TRANSACTION_SIZE_LIMIT unless version.is_a?(Integer) && version >= 1
+      return V1_TRANSACTION_SIZE_LIMIT if version == TransactionMessages::V1_VERSION
+
+      raise_version_not_supported(version)
+    end
+    private_class_method :size_limit_for_version
+
+    sig { params(version: T.untyped).returns(T.noreturn) }
+    def raise_version_not_supported(version)
+      Kernel.raise SolanaError.new(
+        SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED,
+        { unsupported_version: version }
+      )
+    end
+    private_class_method :raise_version_not_supported
 
     # Encodes a non-negative integer using Solana's compact-u16 format.
     #   0–127     → 1 byte

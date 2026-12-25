@@ -20,7 +20,7 @@ RSpec.describe 'transactions accepting either struct' do
 
   let(:unsigned) do
     RubyKit::Transactions::Transaction.new(
-      message_bytes: RbNaCl::Random.random_bytes(64),
+      message_bytes: "\x01".b + RbNaCl::Random.random_bytes(63),
       signatures:    { address => nil }
     )
   end

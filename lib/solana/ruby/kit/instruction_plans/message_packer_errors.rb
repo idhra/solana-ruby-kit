@@ -17,14 +17,18 @@ module Solana::Ruby::Kit
     TRANSACTION_INSTRUCTION_LIMIT = T.let(64, Integer)
 
     # The error codes the transaction planner treats as "try another message": the message
-    # holds too many instructions, would be too large, or a message packer refused it for a
-    # custom reason. Upstream's list also has four `TRANSACTION__TOO_MANY_*` compile errors;
-    # Ruby's compiler raises none of them, so they are not listed.
+    # holds too many instructions, would be too large, cannot be compiled because it exceeds a
+    # version 1 format limit (`TRANSACTION__TOO_MANY_*`), or a message packer refused it for a
+    # custom reason.
     MESSAGE_PACKER_ERRORS_THAT_REQUIRE_NEW_CANDIDATE = T.let(
       [
         SolanaError::INSTRUCTION_PLANS__MAX_INSTRUCTIONS_PER_TRANSACTION_EXCEEDED,
         SolanaError::INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN,
-        SolanaError::INSTRUCTION_PLANS__MESSAGE_REJECTED_BY_PACKER
+        SolanaError::INSTRUCTION_PLANS__MESSAGE_REJECTED_BY_PACKER,
+        SolanaError::TRANSACTION__TOO_MANY_ACCOUNT_ADDRESSES,
+        SolanaError::TRANSACTION__TOO_MANY_ACCOUNTS_IN_INSTRUCTION,
+        SolanaError::TRANSACTION__TOO_MANY_INSTRUCTIONS,
+        SolanaError::TRANSACTION__TOO_MANY_SIGNER_ADDRESSES
       ].freeze,
       T::Array[Symbol]
     )
@@ -89,7 +93,7 @@ module Solana::Ruby::Kit
     #   InstructionPlans.assert_message_can_accommodate_size(
     #     current_size: Transactions.get_transaction_message_size(message),
     #     next_size:    Transactions.get_transaction_message_size(next_message),
-    #     size_limit:   Transactions::TRANSACTION_SIZE_LIMIT
+    #     size_limit:   Transactions.get_transaction_message_size_limit(next_message)
     #   )
     #
     # Raises INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN, reporting how many bytes

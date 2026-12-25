@@ -64,10 +64,8 @@ module Solana::Ruby::Kit
     # any other unrecognized input raises
     # SolanaError::TRANSACTION_INTROSPECTION__UNRECOGNIZED_GET_TRANSACTION_RESPONSE.
     #
-    # A transaction version this decoder cannot handle (anything but legacy
-    # or v0) raises SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED —
-    # Ruby's wire compiler does not produce v1 transactions either, so there
-    # is nothing to decompile for that version yet.
+    # Wire bytes of a version other than legacy, v0 or v1 raise
+    # SolanaError::TRANSACTION__VERSION_NUMBER_NOT_SUPPORTED.
     #
     # Mirrors `decodeTransactionFromRpcResponse()`.
     sig { params(rpc_tx: T::Hash[String, T.untyped]).returns(DecodedRpcTransaction) }

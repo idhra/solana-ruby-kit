@@ -87,23 +87,24 @@ module Solana::Ruby::Kit
       )
     end
 
-    # Returns true if the wire-encoded transaction fits within TRANSACTION_SIZE_LIMIT.
+    # Returns true if the wire-encoded transaction fits within its version's size limit.
     # Mirrors `isTransactionWithinSizeLimit(transaction)`.
     sig { params(transaction: AnyTransaction).returns(T::Boolean) }
     def within_size_limit?(transaction)
-      wire_encode_transaction(transaction).bytesize <= TRANSACTION_SIZE_LIMIT
+      wire_encode_transaction(transaction).bytesize <= get_transaction_size_limit(transaction)
     end
 
-    # Raises SolanaError if the wire-encoded transaction exceeds TRANSACTION_SIZE_LIMIT.
+    # Raises SolanaError if the wire-encoded transaction exceeds its version's size limit.
     # Mirrors `assertIsTransactionWithinSizeLimit(transaction)`.
     sig { params(transaction: AnyTransaction).void }
     def assert_within_size_limit!(transaction)
       actual = wire_encode_transaction(transaction).bytesize
-      return if actual <= TRANSACTION_SIZE_LIMIT
+      limit  = get_transaction_size_limit(transaction)
+      return if actual <= limit
 
       Kernel.raise SolanaError.new(
         SolanaError::TRANSACTIONS__EXCEEDS_SIZE_LIMIT,
-        { actual_size: actual, limit: TRANSACTION_SIZE_LIMIT }
+        { actual_size: actual, limit: limit }
       )
     end
 

@@ -196,7 +196,7 @@ module Solana::Ruby::Kit
       candidates.each do |candidate|
         begin
           updated = ctx[:on_transaction_message_updated].call(predicate.call(candidate[:message]))
-          if Transactions.get_transaction_message_size(updated) <= Transactions::TRANSACTION_SIZE_LIMIT
+          if Transactions.get_transaction_message_size(updated) <= Transactions.get_transaction_message_size_limit(updated)
             InstructionPlans.assert_max_instructions_per_transaction(
               updated.instructions.length,
               ctx[:max_instructions_per_transaction]
@@ -218,13 +218,14 @@ module Solana::Ruby::Kit
       new_msg      = ctx[:create_transaction_message].call
       updated_msg  = ctx[:on_transaction_message_updated].call(predicate.call(new_msg))
       updated_size = Transactions.get_transaction_message_size(updated_msg)
+      size_limit   = Transactions.get_transaction_message_size_limit(updated_msg)
 
-      if updated_size > Transactions::TRANSACTION_SIZE_LIMIT
+      if updated_size > size_limit
         new_size = Transactions.get_transaction_message_size(new_msg)
         Kernel.raise SolanaError.new(
           SolanaError::INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN,
           { num_bytes_required: updated_size - new_size,
-            num_free_bytes:     Transactions::TRANSACTION_SIZE_LIMIT - new_size }
+            num_free_bytes:     size_limit - new_size }
         )
       end
 
@@ -245,12 +246,13 @@ module Solana::Ruby::Kit
       when :single
         updated  = TransactionMessages.append_instructions(message, [plan.instruction])
         new_size = Transactions.get_transaction_message_size(updated)
-        if new_size > Transactions::TRANSACTION_SIZE_LIMIT
+        size_limit = Transactions.get_transaction_message_size_limit(updated)
+        if new_size > size_limit
           base_size = Transactions.get_transaction_message_size(message)
           Kernel.raise SolanaError.new(
             SolanaError::INSTRUCTION_PLANS__MESSAGE_CANNOT_ACCOMMODATE_PLAN,
             { num_bytes_required: new_size - base_size,
-              num_free_bytes:     Transactions::TRANSACTION_SIZE_LIMIT - base_size }
+              num_free_bytes:     size_limit - base_size }
           )
         end
         InstructionPlans.assert_max_instructions_per_transaction(

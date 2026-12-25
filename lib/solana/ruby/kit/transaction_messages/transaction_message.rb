@@ -4,13 +4,13 @@
 require_relative '../addresses/address'
 require_relative '../errors'
 require_relative '../instructions/instruction'
+require_relative 'v1_transaction_config'
 
 module Solana::Ruby::Kit
   module TransactionMessages
     extend T::Sig
     # Supported transaction versions.
     # Mirrors TypeScript's `TransactionVersion = 'legacy' | 0 | 1`.
-    # Version 1 is defined but not yet supported by most tooling.
     TransactionVersion = T.type_alias { T.any(Symbol, Integer) }
 
     LEGACY_VERSION = T.let(:legacy, Symbol)
@@ -40,12 +40,12 @@ module Solana::Ruby::Kit
     Lifetime = T.type_alias { T.nilable(T.any(BlockhashLifetimeConstraint, DurableNonceLifetimeConstraint)) }
 
     # The core transaction message structure.
-    # Mirrors TypeScript's `TransactionMessage` (legacy | V0).
+    # Mirrors TypeScript's `TransactionMessage` (legacy | V0 | V1).
     #
     # TypeScript uses compile-time type narrowing to differentiate versions;
     # Ruby uses the `version` field at runtime.
     class TransactionMessage < T::Struct
-      # :legacy or 0 (V1 reserved)
+      # :legacy, 0 or 1
       const :version,             T.untyped  # Symbol or Integer
       # Ordered list of instructions.
       const :instructions,        T::Array[Instructions::Instruction]
@@ -55,6 +55,8 @@ module Solana::Ruby::Kit
       const :lifetime_constraint, Lifetime
       # V0 only: lookup table addresses mapped to the accounts they hold.
       const :address_table_lookups, T.nilable(T::Hash[String, T::Array[Integer]])
+      # V1 only: resource limits and priority fee (see set_transaction_message_config).
+      const :config,              T.nilable(V1TransactionConfig)
     end
 
     extend self
@@ -83,7 +85,8 @@ module Solana::Ruby::Kit
         instructions:          message.instructions,
         fee_payer:             fee_payer,
         lifetime_constraint:   message.lifetime_constraint,
-        address_table_lookups: message.address_table_lookups
+        address_table_lookups: message.address_table_lookups,
+        config:                message.config
       )
     end
 
@@ -103,7 +106,8 @@ module Solana::Ruby::Kit
         instructions:          message.instructions,
         fee_payer:             message.fee_payer,
         lifetime_constraint:   constraint,
-        address_table_lookups: message.address_table_lookups
+        address_table_lookups: message.address_table_lookups,
+        config:                message.config
       )
     end
 
@@ -116,7 +120,8 @@ module Solana::Ruby::Kit
         instructions:          message.instructions,
         fee_payer:             message.fee_payer,
         lifetime_constraint:   constraint,
-        address_table_lookups: message.address_table_lookups
+        address_table_lookups: message.address_table_lookups,
+        config:                message.config
       )
     end
 
@@ -130,7 +135,8 @@ module Solana::Ruby::Kit
         instructions:          message.instructions + instructions,
         fee_payer:             message.fee_payer,
         lifetime_constraint:   message.lifetime_constraint,
-        address_table_lookups: message.address_table_lookups
+        address_table_lookups: message.address_table_lookups,
+        config:                message.config
       )
     end
 
@@ -143,7 +149,8 @@ module Solana::Ruby::Kit
         instructions:          instructions + message.instructions,
         fee_payer:             message.fee_payer,
         lifetime_constraint:   message.lifetime_constraint,
-        address_table_lookups: message.address_table_lookups
+        address_table_lookups: message.address_table_lookups,
+        config:                message.config
       )
     end
 
